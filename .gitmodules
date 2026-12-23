@@ -1,0 +1,4 @@
+[submodule "firmware/fan_controller/src/webui"]
+	path = firmware/fan_controller/src/webui
+	url = https://github.com/m-elias/esp-webui-core.git
+	branch = esp8266

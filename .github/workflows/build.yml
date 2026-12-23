@@ -1,0 +1,45 @@
+# Builds the firmware for the ESP8266 (4 MB, 2 MB file system) and runs the host tests.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fan rules (no hardware)
+        run: make -C tests/host
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Cache ESP8266 core
+        uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino15-esp8266-${{ hashFiles('scripts/core-version.txt', 'scripts/libraries.txt') }}
+      - name: Install ESP8266 core and libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli config set network.connection_timeout 600s
+          arduino-cli core update-index
+          arduino-cli core install "esp8266:esp8266@$(cat scripts/core-version.txt)"
+          grep -v '^#' scripts/libraries.txt | grep -v '^$' | while read -r lib; do arduino-cli lib install "$lib"; done
+      - name: Build
+        run: scripts/build.sh ci
+      - name: Size
+        run: |
+          ls -l build/*.bin
+          arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2:eesz=4M2M firmware/fan_controller 2>&1 | grep -E "Sketch|Global|IROM|IRAM|BSS|DATA" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fan_controller-ota
+          path: build/*-ota.bin

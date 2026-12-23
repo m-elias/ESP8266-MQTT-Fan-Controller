@@ -1,0 +1,4 @@
+# Arduino libraries installed by CI (one per line, "Name@version")
+ESPAsyncTCP
+ESP Async WebServer@3.12.1
+PubSubClient@2.8
