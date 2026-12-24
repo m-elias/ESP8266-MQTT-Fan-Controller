@@ -12,6 +12,7 @@
 // ---- the shared web UI (src/webui, esp-webui-core): see its webui_config.h ----
 #define WEBUI_TABS "[['/','Status','Status'],['/settings','Settings','Settings'],['/network','Network','Net'],['/update','Update','Update']]"
 #define WEBUI_APP_NAMESPACES "fan", "fanst"
+#define WEBUI_HOSTNAME_MAC 1         // many of these on one network: fan-controller-3b02.local
 #define WEBUI_HOMESCREEN 0           // only the admin opens these pages: no home-screen icon
 #define WEBUI_BACKUP_WHAT "One file with the MQTT connection, the fan settings and the pins."
 

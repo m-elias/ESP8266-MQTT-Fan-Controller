@@ -5,6 +5,7 @@
 #include "settings.h"
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
+#include <coredecls.h>   // can_yield()
 
 namespace mqtt {
 
@@ -18,6 +19,8 @@ static bool ever = false;
 static uint32_t lastAttempt = 0;
 static uint32_t lastStatus = 0;
 static int lastRc = 0;
+static bool up = false;                 // connected, as of the last loop() (safe to read from anywhere)
+static volatile bool wantReconnect = false;
 static int power = 0;
 static const uint32_t RETRY_MS = 5000;
 static const uint32_t STATUS_MS = 2000;
@@ -31,22 +34,45 @@ static const char *topic(const char *sub) {
   return t;
 }
 
+// The web pages' requests run inside the network code, where nothing may wait for the network:
+// what they publish waits here for loop().
+struct Waiting { char sub[16], payload[12]; };
+static Waiting waiting[12];
+static uint8_t nWaiting = 0;
+
 void pub(const char *sub, const char *payload) {
+  if (!can_yield()) {
+    if (!up) return;
+    if (nWaiting < sizeof waiting / sizeof waiting[0]) {
+      strlcpy(waiting[nWaiting].sub, sub, sizeof waiting[0].sub);
+      strlcpy(waiting[nWaiting].payload, payload, sizeof waiting[0].payload);
+      nWaiting++;
+    }
+    return;
+  }
   if (!client.connected()) return;
   client.publish(topic(sub), payload, true);
   Serial.printf("\r\nMqtt out [%s] >%s<", topic(sub), payload);
 }
 
-bool connected() { return client.connected(); }
+bool connected() { return up; }
 bool everConnected() { return ever; }
 void setPowerReading(int a0) { power = a0; }
 int powerReading() { return power; }
 
 const char *stateText() {
-  if (client.connected()) return "Connected";
+  if (up) return "Connected";
   if (!S.host.length()) return "No broker set";
   if (WiFi.status() != WL_CONNECTED) return "Waiting for Wi-Fi";
-  return lastRc ? "Can't reach the broker" : "Connecting";
+  switch (lastRc) {
+    case 0:                            return "Connecting";
+    case MQTT_CONNECT_BAD_CREDENTIALS:
+    case MQTT_CONNECT_UNAUTHORIZED:    return S.pw.length() ? "Broker refused the user or password" : "Broker refused the login: no password saved";
+    case MQTT_CONNECT_BAD_CLIENT_ID:   return "Broker refused the client ID";
+    case MQTT_CONNECT_UNAVAILABLE:     return "Broker is not available";
+    case MQTT_CONNECTION_TIMEOUT:      return "Broker didn't answer";
+    default:                           return "Can't reach the broker";
+  }
 }
 
 static void pubTimeText(char *out, size_t n, uint32_t ms) {
@@ -114,8 +140,10 @@ static void connectNow() {
   char willTopic[112], sub[112];
   snprintf(willTopic, sizeof willTopic, "%s/%s/msg/msg", S.prefix.c_str(), S.id.c_str());
   Serial.printf("\r\nMQTT: connecting to %s:%u as %s ...", S.host.c_str(), (unsigned)S.port, S.id.c_str());
-  const bool auth = S.user.length() > 0;
-  if (client.connect(S.id.c_str(), auth ? S.user.c_str() : nullptr, auth ? S.pw.c_str() : nullptr, willTopic, 1, true, WILL_PAYLOAD)) {
+  // Copies: a page may save new settings while this waits for the broker.
+  const String id = S.id, user = S.user, pw = S.pw;
+  const bool auth = user.length() > 0;
+  if (client.connect(id.c_str(), auth ? user.c_str() : nullptr, auth ? pw.c_str() : nullptr, willTopic, 1, true, WILL_PAYLOAD)) {
     Serial.print("connected");
     lastRc = 0; ever = true;
     snprintf(sub, sizeof sub, "%s/%s/cmd/#", S.prefix.c_str(), S.id.c_str());
@@ -140,25 +168,40 @@ void begin() {
   reconnect();
 }
 
-void reconnect() {
+void reconnect() { wantReconnect = true; }            // may come from a page: loop() does it
+
+static void applySettings() {
+  wantReconnect = false;
   if (client.connected()) client.disconnect();
   strlcpy(hostBuf, S.host.c_str(), sizeof hostBuf);   // PubSubClient keeps the pointer
   client.setServer(hostBuf, S.port);
   configured = S.host.length() > 0;
+  lastRc = 0;
   lastAttempt = millis() - RETRY_MS;                  // try right away
 }
 
 void loop() {
-  if (client.connected()) {
+  if (wantReconnect) applySettings();
+  up = client.connected();
+  if (up) {
     client.loop();
+    if (nWaiting) {
+      Waiting w[sizeof waiting / sizeof waiting[0]];
+      const uint8_t n = nWaiting;
+      memcpy(w, waiting, sizeof(Waiting) * n);
+      nWaiting = 0;
+      for (uint8_t i = 0; i < n; i++) pub(w[i].sub, w[i].payload);
+    }
     if (millis() - lastStatus >= STATUS_MS) { lastStatus = millis(); pubStatus(); }
     return;
   }
+  nWaiting = 0;
   // Not connected: the outputs are left exactly as they are.
   if (!configured || WiFi.status() != WL_CONNECTED) return;
   if (millis() - lastAttempt < RETRY_MS) return;
   lastAttempt = millis();
   connectNow();
+  up = client.connected();
 }
 
 }  // namespace mqtt
