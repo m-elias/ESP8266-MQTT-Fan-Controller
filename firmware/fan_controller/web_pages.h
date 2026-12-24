@@ -61,7 +61,7 @@ async function send(d){
   if(!r.ok){msg(r.text,false);return;}
   editing=false;show(JSON.parse(r.text));
 }
-refresh();setInterval(refresh,2000);
+wuiEvery(refresh,2000,0);   // each refresh waits for the last answer
 </script></body></html>)rawliteral";
 
 // ---- Settings ----
