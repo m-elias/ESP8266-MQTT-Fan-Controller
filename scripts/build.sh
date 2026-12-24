@@ -14,5 +14,11 @@ mkdir -p "$ROOT/build"
 arduino-cli compile --fqbn "$FQBN" \
   --build-property "compiler.cpp.extra_flags=-DFW_VERSION=\"$VERSION\" ${EXTRA_FLAGS:-}" \
   --output-dir "$ROOT/build/out" "$ROOT/firmware/fan_controller"
+# The Update page refuses a .bin without "<APP_FW_MARKER>=<version>": check the linker kept it.
+MARKER=$(sed -n 's/^#define APP_FW_MARKER *"\([^"]*\)".*/\1/p' "$ROOT/firmware/fan_controller/app_config.h")
+if ! LC_ALL=C grep -aqF "$MARKER=$VERSION" "$ROOT/build/out/fan_controller.ino.bin"; then
+  echo "FAILED: the firmware has no \"$MARKER=$VERSION\" version marker (the Update page would refuse it)" >&2
+  exit 1
+fi
 cp "$ROOT/build/out/fan_controller.ino.bin" "$ROOT/build/fan_controller-$VERSION-ota.bin"
-echo "built build/fan_controller-$VERSION-ota.bin"
+echo "built build/fan_controller-$VERSION-ota.bin (version marker checked)"
