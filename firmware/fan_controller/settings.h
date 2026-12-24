@@ -19,6 +19,13 @@ struct Settings {
   uint16_t resumeAfter; // seconds (10..3600)
   uint8_t relayPin, pwmPin;
   bool relayHigh, pwmHigh;
+  bool ha;              // announce this fan to Home Assistant
+  uint8_t mode;         // fanlogic::Mode
+  float trigger;        // warming / cooling: outdoor temperature, C
+  uint8_t dryFactor, dryMin, dryMax;   // drying: speed = drying capacity x factor, within min..max %
+  String tempTopic, humTopic;          // where the outdoor readings come from
+  uint16_t kwZero;      // power reading with the fan off
+  float kwDiv;          // power reading per kW; 0 = not calibrated, no kW
 };
 
 extern Settings S;

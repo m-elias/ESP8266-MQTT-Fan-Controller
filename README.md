@@ -13,10 +13,37 @@ the fan stays off until the broker connects and sends its retained `cmd/run` and
 (and the relay waits the start delay). Optional, per device (Settings > Fan): carry on with the last
 state if MQTT hasn't connected after N seconds. Off by default.
 
-## MQTT topics (unchanged from the old sketch)
-`farm/fans/<id>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power}`,
-`.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
-The broker, user, password, prefix and ID are set on the Settings page (the ID is case-sensitive).
+## MQTT topics (as the old sketch, plus the modes Node-RED used to run)
+Under `farm/fans/<id>/` (broker, user, password, prefix and ID are on the Settings page; the ID is case-sensitive):
+- `cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,reboot}` and `cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}`
+- `state/...` for each of those, plus `state/{power,kw,rssi}`
+- `msg/{msg,id}` (will on `msg/msg`: `Not connected!`)
+
+`farm/fans/allfans/cmd/...` and `cmd2/...` are copied by every fan to its own topics.
+
+## Automatic modes (`cmd2/mode`)
+0 manual, 1 warming (run while it's warmer outside than the trigger), 2 cooling (run while it's colder), 3 drying (sets
+the speed only). The fan decides, from the outdoor readings on two MQTT topics (Settings > Automatic modes). With no
+reading for 30 minutes, or no broker, it keeps doing what it was. Starting, stopping or setting the speed by hand
+against the mode puts it on manual, so a stop stays a stop.
+
+## Home Assistant
+Each fan announces itself (MQTT discovery), so it appears there by itself, and an "All fans" device with it. Home
+Assistant must use the same broker. A replacement board given the same ID takes the old one's place.
+
+## Moving a fan over from the old sketch
+Turn off that fan's Node-RED automation first (its `cmd2/#` and `state/run` inputs), or both will control it.
+Settings Node-RED had for each fan:
+
+| ID | Speed output | Output at 100 % | Start delay | Power reading off / per kW |
+|---|---|---|---|---|
+| 11kFan | Frequency | 600 | 90 s | not calibrated |
+| 6500Fan | Analog | 1023 | 70 s | 0 / 193.68 |
+| e4kFan | Frequency | 600 | 60 s | 12 / 200 |
+| 57-3Fan | Analog | 1023 | 60 s | 15 / 89.92 |
+| CnlaFan | Analog | 1023 | 30 s | 10 / 242.42 |
+| 42kFan | Analog | 1023 | 70 s | 10 / 193.68 (rough) |
+| 5700SmallFans, 57-2Fan, 57-7Fan | none | - | 5 s | - |
 
 ## Build
 `scripts/build.sh [version] [nodemcu|sonoffpow|esp01]` (needs arduino-cli with the ESP8266 core 3.1.2 and the

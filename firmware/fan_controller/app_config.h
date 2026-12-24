@@ -32,5 +32,10 @@
   "if(!r.ok) throw r.text;" \
   "r=await post('/api/fan/config',{pwmtype:f.pwmtype,pwmmax:f.pwmmax,ondelay:f.ondelay,resume:f.resume?'1':'0',after:f.after});" \
   "if(!r.ok) throw r.text;" \
+  "if(f.mode!==undefined){" \
+  "r=await post('/api/fan/config',{mode:f.mode,trigger:f.trigger,dfac:f.dfac,dmin:f.dmin,dmax:f.dmax,ttop:f.ttop,htop:f.htop});" \
+  "if(!r.ok) throw r.text;" \
+  "r=await post('/api/fan/config',{ha:f.ha?'1':'0',kwz:f.kwz,kwd:f.kwd});" \
+  "if(!r.ok) throw r.text;}" \
   "r=await post('/api/fan/config',{rpin:f.rpin,rhigh:f.rhigh?'1':'0',ppin:f.ppin,phigh:f.phigh?'1':'0'});" \
   "if(!r.ok) throw r.text;"

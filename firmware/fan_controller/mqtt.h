@@ -11,6 +11,9 @@ void begin();
 void loop();
 bool connected();
 bool everConnected();                        // has the broker been reached since this start?
+bool catchingUp();                           // just connected: the broker is still sending what it holds
+void announce();                             // tell Home Assistant (again) what this fan is
+float kw();                                  // power in kW (settings::S.kwDiv > 0)
 void reconnect();                            // settings changed: drop the link and connect again
 // Publish <prefix>/<id>/<sub> (retained). Does nothing while not connected.
 void pub(const char *sub, const char *payload);

@@ -44,6 +44,17 @@ void begin() {
   S.relayHigh = p.getBool("rhigh", FAN_DEFAULT_RELAY_HIGH);
   S.pwmPin    = p.getUChar("ppin", FAN_DEFAULT_PWM_PIN);
   S.pwmHigh   = p.getBool("phigh", FAN_DEFAULT_PWM_HIGH);
+  S.ha        = p.getBool("ha", true);
+  S.mode      = p.getUChar("mode", 0);
+  if (S.mode > 3) S.mode = 0;
+  S.trigger   = p.getFloat("trig", 15);
+  S.dryFactor = p.getUChar("dfac", 8);
+  S.dryMin    = p.getUChar("dmin", 20);
+  S.dryMax    = p.getUChar("dmax", 75);
+  S.tempTopic = p.getString("ttop", "weather/ecowitt900/tempOutC");
+  S.humTopic  = p.getString("htop", "weather/ecowitt900/humidityOut");
+  S.kwZero    = p.getUShort("kwz", 0);
+  S.kwDiv     = p.getFloat("kwd", 0);
   p.end();
   if (!validPins(S.relayPin, S.pwmPin)) {
     S.relayPin = FAN_DEFAULT_RELAY_PIN; S.pwmPin = FAN_DEFAULT_PWM_PIN;
@@ -68,6 +79,16 @@ void save() {
   p.putBool("rhigh", S.relayHigh);
   p.putUChar("ppin", S.pwmPin);
   p.putBool("phigh", S.pwmHigh);
+  p.putBool("ha", S.ha);
+  p.putUChar("mode", S.mode);
+  p.putFloat("trig", S.trigger);
+  p.putUChar("dfac", S.dryFactor);
+  p.putUChar("dmin", S.dryMin);
+  p.putUChar("dmax", S.dryMax);
+  p.putString("ttop", S.tempTopic);
+  p.putString("htop", S.humTopic);
+  p.putUShort("kwz", S.kwZero);
+  p.putFloat("kwd", S.kwDiv);
   p.end();
 }
 

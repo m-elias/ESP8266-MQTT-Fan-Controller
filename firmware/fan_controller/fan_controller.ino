@@ -10,6 +10,7 @@
 #include "src/webui/webui.h"
 #include "settings.h"
 #include "fan.h"
+#include "automode.h"
 #include "mqtt.h"
 #include "web.h"
 
@@ -33,6 +34,7 @@ void setup() {
 void loop() {
   webui::loop();
   mqtt::loop();
+  automode::loop();
   fan::loop();
   if (millis() - powerAt >= 2000) { powerAt = millis(); mqtt::setPowerReading(analogRead(A0)); }
   delay(2);

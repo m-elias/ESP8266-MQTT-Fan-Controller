@@ -6,6 +6,7 @@
 #include "board.h"
 #include "settings.h"
 #include "fan.h"
+#include "automode.h"
 #include "mqtt.h"
 #include "src/webui/webui.h"
 #if WEBUI_PAGES_GZ
@@ -19,6 +20,15 @@ namespace web {
 
 using settings::S;
 
+// the automatic modes, Home Assistant and power settings: for the pages and the backup
+static String autoJson() {
+  String j = ",\"ha\":" + String(S.ha ? "true" : "false") + ",\"mode\":" + String(S.mode) + ",\"trigger\":" + String(S.trigger, 1);
+  j += ",\"dfac\":" + String(S.dryFactor) + ",\"dmin\":" + String(S.dryMin) + ",\"dmax\":" + String(S.dryMax);
+  j += ",\"ttop\":\"" + net::jsonEscape(S.tempTopic) + "\",\"htop\":\"" + net::jsonEscape(S.humTopic) + "\"";
+  j += ",\"kwz\":" + String(S.kwZero) + ",\"kwd\":" + String(S.kwDiv, 2);
+  return j;
+}
+
 static String fanJson() {
   const fan::State st = fan::state();
   String j = "{\"id\":\"" + net::jsonEscape(S.id) + "\",\"mqtt\":" + String(mqtt::connected() ? "true" : "false");
@@ -31,6 +41,10 @@ static String fanJson() {
   j += FAN_HAS_SPEED ? ",\"hasSpeed\":true,\"pins\":[" : ",\"hasSpeed\":false,\"pins\":[";
   for (size_t i = 0; i < sizeof pins; i++) { if (i) j += ','; j += String(pins[i]); }
   j += "]";
+  j += ",\"kw\":" + (S.kwDiv > 0 ? String(mqtt::kw(), 1) : String("null"));
+  j += ",\"note\":\"" + String(automode::note()) + "\",\"outT\":" + (automode::haveTemp() ? String(automode::temp(), 1) : String("null"));
+  j += ",\"outH\":" + (automode::haveHum() ? String(automode::hum(), 0) : String("null"));
+  j += autoJson();
   j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
   j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
   j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");
@@ -57,12 +71,14 @@ static void addRoutes() {
     if (r->hasParam("speed", true)) {
       const int sp = webui::formArg(r, "speed").toInt();
       if (sp < 0 || sp > 100) { r->send(400, "text/plain", "Speed: 0 to 100 %."); return; }
+      automode::speedByHand(sp);
       fan::cmdSpeed(sp);
       char b[8]; itoa(sp, b, 10);
       mqtt::pub("cmd/speed", b);
     }
     if (r->hasParam("run", true)) {
       const int run = webui::formArg(r, "run").toInt() ? 1 : 0;
+      automode::runByHand(run);
       fan::cmdRun(run);
       mqtt::pub("cmd/run", run ? "1" : "0");
     }
@@ -103,6 +119,31 @@ static void addRoutes() {
       n.resume = webui::formArg(r, "resume") == "1";
       fanChanged = true;
     }
+    bool autoChanged = false;
+    if (r->hasParam("mode", true)) {
+      const int mode = webui::formArg(r, "mode").toInt(), fac = webui::formArg(r, "dfac").toInt();
+      const int lo = webui::formArg(r, "dmin").toInt(), hi = webui::formArg(r, "dmax").toInt();
+      const float trig = webui::formArg(r, "trigger").toFloat();
+      n.tempTopic = webui::formArg(r, "ttop"); n.tempTopic.trim();
+      n.humTopic = webui::formArg(r, "htop"); n.humTopic.trim();
+      if (mode < 0 || mode > (FAN_HAS_SPEED ? 3 : 2)) { r->send(400, "text/plain", "Pick a mode."); return; }
+      if (trig < -40 || trig > 50) { r->send(400, "text/plain", "Trigger temperature: -40 to 50 \u00b0C."); return; }
+      if (fac < 0 || fac > 100) { r->send(400, "text/plain", "Drying speed factor: 0 to 100."); return; }
+      if (lo < 0 || hi > 100 || lo > hi) { r->send(400, "text/plain", "Drying speeds: 0 to 100 %, the lowest first."); return; }
+      if (n.tempTopic.length() > 80 || n.humTopic.length() > 80) { r->send(400, "text/plain", "Topics: up to 80 characters."); return; }
+      reconnect = reconnect || n.tempTopic != S.tempTopic || n.humTopic != S.humTopic;
+      n.mode = mode; n.trigger = trig; n.dryFactor = fac; n.dryMin = lo; n.dryMax = hi;
+      autoChanged = true;
+    }
+    if (r->hasParam("kwd", true)) {
+      const int z = webui::formArg(r, "kwz").toInt();
+      const float d = webui::formArg(r, "kwd").toFloat();
+      if (z < 0 || z > 1023) { r->send(400, "text/plain", "Reading with the fan off: 0 to 1023."); return; }
+      if (d < 0 || d > 10000) { r->send(400, "text/plain", "Reading per kW: 0 to 10000."); return; }
+      n.kwZero = z; n.kwDiv = d;
+      n.ha = webui::formArg(r, "ha") == "1";
+      mqtt::announce();
+    }
     if (r->hasParam("rpin", true)) {
       const int rp = webui::formArg(r, "rpin").toInt(), pp = webui::formArg(r, "ppin").toInt();
       if (!settings::validPin(rp) || (FAN_HAS_SPEED && !settings::validPin(pp))) { r->send(400, "text/plain", "Pick pins from the lists."); return; }
@@ -115,6 +156,7 @@ static void addRoutes() {
     S = n;
     settings::save();
     if (fanChanged) fan::settingsChanged();
+    if (autoChanged) { automode::publishState(); automode::tellBroker(); }
     if (reconnect) mqtt::reconnect();
     webui::sendJson(r, fanJson());
     if (restart) { restarts::because("Pins changed"); ota::scheduleRestart(800); }
@@ -139,6 +181,7 @@ void appBackup(String &j, bool secrets) {
   j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
   j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");
   j += ",\"ppin\":" + String(S.pwmPin) + ",\"phigh\":" + String(S.pwmHigh ? "true" : "false");
+  j += web::autoJson();
   if (secrets) j += ",\"pw\":\"" + net::jsonEscape(S.pw) + "\"";
   j += "}";
 }

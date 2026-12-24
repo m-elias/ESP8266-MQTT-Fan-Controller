@@ -18,7 +18,10 @@ static const char STATUS_PAGE[] PROGMEM = PAGE_HEAD("Status - " APP_NAME) R"rawl
     <div class="status-item"><span id="waitL">Delay</span><span id="wait">…</span></div>
     <div class="status-item sp"><span>Speed</span><span id="speed">…</span></div>
     <div class="status-item sp"><span>Output</span><span id="pwm">…</span></div>
-    <div class="status-item"><span>Power reading</span><span id="power">…</span></div>
+    <div class="status-item"><span>Power</span><span id="power">…</span></div>
+    <div class="status-item"><span>Mode</span><span id="mode">…</span></div>
+    <div class="status-item"><span>Outside</span><span id="out">…</span></div>
+    <p class="hint" id="note"></p>
     <div class="btn-row" style="margin-top:12px">
       <button class="touch-button" onclick="send({run:1})">Start</button>
       <button class="touch-button secondary" onclick="send({run:0})">Stop</button>
@@ -26,7 +29,7 @@ static const char STATUS_PAGE[] PROGMEM = PAGE_HEAD("Status - " APP_NAME) R"rawl
     <div class="form-group sp" style="margin-top:12px"><label for="sp">Speed (%)</label>
       <input type="number" id="sp" min="0" max="100" step="1" inputmode="numeric"></div>
     <button class="touch-button sp" onclick="send({speed:$('sp').value})">Set speed</button>
-    <p class="hint">The same commands as over MQTT. While the broker is connected they are also saved there, so they are what the fan comes back to after a restart.</p>
+    <p class="hint">The same commands as over MQTT. While the broker is connected they are also saved there, so they are what the fan comes back to after a restart. Starting, stopping or setting the speed by hand against an automatic mode puts the mode on Manual.</p>
   </div>
   <div class="card">
     )rawliteral" H2 R"rawliteral(MQTT</h2>
@@ -51,7 +54,10 @@ function show(f){
   $('waitL').textContent=f.run==1?'Delay after a stop':'Waiting to start';
   $('wait').textContent=f.run==1||f.wait>0?f.wait+' s':'—';
   $('speed').textContent=f.speed+' %';$('pwm').textContent=f.pwm+(f.pwmtype==0?' (×2 Hz)':' / 1023');
-  $('power').textContent=f.power;
+  $('power').textContent=f.kw===null?'reading '+f.power:f.kw+' kW (reading '+f.power+')';
+  $('mode').textContent=['Manual','Warming','Cooling','Drying'][f.mode]+(f.mode==1||f.mode==2?', '+f.trigger+' °C':'');
+  $('out').textContent=(f.outT===null?'—':f.outT+' °C')+(f.outH===null?'':', '+f.outH+' %');
+  $('note').textContent=f.note;
   $('conn').innerHTML='<span class="dot '+(f.mqtt?'ok':'bad')+'"></span>'+esc(f.mqttText);
   $('broker').textContent=f.host?f.host+':'+f.port:'—';$('cid').textContent=f.id;$('topics').textContent=f.prefix+'/'+f.id+'/…';
   if(!editing)$('sp').value=f.speed;
@@ -103,6 +109,31 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
     <button class="touch-button" onclick="saveFan()">Save</button>
   </div>
   <div class="card">
+    )rawliteral" H2 R"rawliteral(Automatic modes</h2>
+    <div class="form-group"><label for="mode">Mode</label>
+      <select id="mode"><option value="0">Manual</option><option value="1">Warming: run when it's warmer outside</option><option value="2">Cooling: run when it's colder outside</option></select></div>
+    <div class="form-group"><label for="trigger">Trigger temperature (°C)</label><input type="number" id="trigger" min="-40" max="50" step="0.5">
+      <p class="hint">Warming and cooling start and stop half a degree either side of this.</p></div>
+    <div class="form-group sp"><label for="dfac">Drying speed factor</label><input type="number" id="dfac" min="0" max="100" inputmode="numeric">
+      <p class="hint">Drying sets the speed only: this times how much water the outside air can still take up (g/m³), within the two speeds below. Start the fan yourself.</p></div>
+    <div class="form-group sp"><label for="dmin">Drying: lowest speed (%)</label><input type="number" id="dmin" min="0" max="100" inputmode="numeric"></div>
+    <div class="form-group sp"><label for="dmax">Drying: highest speed (%)</label><input type="number" id="dmax" min="0" max="100" inputmode="numeric"></div>
+    <div class="form-group"><label for="ttop">Outdoor temperature topic (°C)</label><input type="text" id="ttop" autocapitalize="none" autocorrect="off" maxlength="80"></div>
+    <div class="form-group"><label for="htop">Outdoor humidity topic (%)</label><input type="text" id="htop" autocapitalize="none" autocorrect="off" maxlength="80">
+      <p class="hint">The fan keeps doing what it was when these stop for 30 minutes or MQTT is away.</p></div>
+    <button class="touch-button" onclick="saveAuto()">Save</button>
+  </div>
+  <div class="card">
+    )rawliteral" H2 R"rawliteral(Home Assistant and power</h2>
+    <label class="row" style="justify-content:space-between;cursor:pointer;margin:10px 0">
+      <span>Show this fan in Home Assistant</span><input type="checkbox" id="ha" style="width:28px;height:28px;flex:none"></label>
+    <p class="hint">It appears there by itself, under its client ID, if Home Assistant uses the same broker.</p>
+    <div class="form-group"><label for="kwz">Power reading with the fan off</label><input type="number" id="kwz" min="0" max="1023" inputmode="numeric"></div>
+    <div class="form-group"><label for="kwd">Power reading per kW</label><input type="number" id="kwd" min="0" max="10000" step="0.01">
+      <p class="hint">0 = this fan has no power sensor. kW = (reading − reading when off) ÷ this.</p></div>
+    <button class="touch-button" onclick="saveHa()">Save</button>
+  </div>
+  <div class="card">
     )rawliteral" H2 R"rawliteral(Pins</h2>
     <div class="form-group"><label for="rpin">Relay pin (GPIO)</label><select id="rpin"></select></div>
     <div class="form-group"><label for="rhigh">Relay switches on when the pin is</label>
@@ -125,6 +156,9 @@ async function post(url,data){const r=await fetch(url,{method:'POST',body:new UR
 function show(f){
   if(!f.hasSpeed)document.querySelectorAll('.sp').forEach(e=>e.style.display='none');
   if(!$('rpin').options.length)for(const p of f.pins)for(const s of ['rpin','ppin'])$(s).add(new Option('GPIO '+p,p));
+  if(f.hasSpeed&&$('mode').options.length<4)$('mode').add(new Option('Drying: speed follows the outside air',3));
+  for(const k of ['mode','trigger','dfac','dmin','dmax','ttop','htop','kwz','kwd'])$(k).value=f[k];
+  $('ha').checked=f.ha;
   $('id').value=f.id;$('host').value=f.host;$('port').value=f.port;$('user').value=f.user;$('pw').value='';
   $('pw').placeholder=f.pwSet?'Saved':'Not set';$('prefix').value=f.prefix;
   $('pwmtype').value=f.pwmtype;$('pwmmax').value=f.pwmmax;$('ondelay').value=f.ondelay;$('resume').checked=f.resume;$('after').value=f.after;
@@ -138,6 +172,8 @@ async function save(data,what,restart){
 }
 function saveMqtt(){save({id:$('id').value.trim(),host:$('host').value.trim(),port:$('port').value,user:$('user').value.trim(),pw:$('pw').value,prefix:$('prefix').value.trim()},'MQTT settings');}
 function saveFan(){save({pwmtype:$('pwmtype').value,pwmmax:$('pwmmax').value,ondelay:$('ondelay').value,resume:$('resume').checked?'1':'0',after:$('after').value},'Fan settings');}
+function saveAuto(){const d={};for(const k of ['mode','trigger','dfac','dmin','dmax','ttop','htop'])d[k]=$(k).value.trim();save(d,'Automatic modes');}
+function saveHa(){save({ha:$('ha').checked?'1':'0',kwz:$('kwz').value,kwd:$('kwd').value},'Home Assistant and power');}
 function savePins(){save({rpin:$('rpin').value,rhigh:$('rhigh').value,ppin:$('ppin').value,phigh:$('phigh').value},'Pins',true);}
 load();
 </script></body></html>)rawliteral";
