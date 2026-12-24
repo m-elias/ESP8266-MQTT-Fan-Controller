@@ -8,6 +8,7 @@ namespace settings {
 
 struct Settings {
   String id;            // MQTT client ID and topic name: farm/fans/<id>/..., case matters
+  bool hostFromId;      // the network name (<name>.local) follows the client ID (idHostname)
   String host;          // the broker
   uint16_t port;
   String user, pw;
@@ -33,5 +34,7 @@ void saveLast(uint8_t run, uint8_t speed);
 
 bool validPin(int pin);          // a pin that may drive the relay / PWM
 bool validId(const String &s);   // letters, digits, - and _ (1..23)
+// The client ID as a network name: lower case, _ as -, no - at either end ("" if nothing is left).
+String idHostname(const String &id);
 
 }  // namespace settings

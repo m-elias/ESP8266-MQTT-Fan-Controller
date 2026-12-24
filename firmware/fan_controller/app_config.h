@@ -12,7 +12,7 @@
 // ---- the shared web UI (src/webui, esp-webui-core): see its webui_config.h ----
 #define WEBUI_TABS "[['/','Status','Status'],['/settings','Settings','Settings'],['/network','Network','Net'],['/update','Update','Update']]"
 #define WEBUI_APP_NAMESPACES "fan", "fanst"
-#define WEBUI_HOSTNAME_MAC 1         // many of these on one network: fan-controller-3b02.local
+#define WEBUI_HOSTNAME_MAC 1         // many of these on one network: fan-controller-3b02.local (until the client ID names it)
 #define WEBUI_HOMESCREEN 0           // only the admin opens these pages: no home-screen icon
 #define WEBUI_BACKUP_WHAT "One file with the MQTT connection, the fan settings and the pins."
 
@@ -21,7 +21,7 @@
 #define WEBUI_RESTORE_APP_JS \
   "const f=b.fan;" \
   "if(!f) throw 'That file isn\\'t a backup from this kind of device.';" \
-  "let r=await post('/api/fan/config',Object.assign({id:f.id,host:f.host,port:f.port,user:f.user,prefix:f.prefix},f.pw!==undefined?{pw:f.pw}:{}));" \
+  "let r=await post('/api/fan/config',Object.assign({id:f.id,host:f.host,port:f.port,user:f.user,prefix:f.prefix},f.pw!==undefined?{pw:f.pw}:{},f.hostid!==undefined?{hostid:f.hostid?'1':'0'}:{}));" \
   "if(!r.ok) throw r.text;" \
   "r=await post('/api/fan/config',{pwmtype:f.pwmtype,pwmmax:f.pwmmax,ondelay:f.ondelay,resume:f.resume?'1':'0',after:f.after});" \
   "if(!r.ok) throw r.text;" \

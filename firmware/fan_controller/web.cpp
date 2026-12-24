@@ -15,12 +15,28 @@ namespace web {
 
 using settings::S;
 
+// The network name: the client ID's (when it follows it), else the one saved on the Network page.
+// (A change is applied by the network code's loop, so right after a save this is already the new one.)
+static String netName() {
+  const String h = settings::idHostname(S.id);
+  return S.hostFromId && h.length() ? h : net::hostname();
+}
+
+// The network name follows the client ID (S.hostFromId). The shared network code applies it in
+// its loop, mDNS too, so no restart; before it starts, it joins with the name from the outset.
+void syncHostname() {
+  if (!S.hostFromId) return;
+  const String h = settings::idHostname(S.id);
+  if (h.length() && h != net::hostname()) net::setHostname(h);
+}
+
 static String fanJson() {
   const fan::State st = fan::state();
   String j = "{\"id\":\"" + net::jsonEscape(S.id) + "\",\"mqtt\":" + String(mqtt::connected() ? "true" : "false");
   j += ",\"mqttText\":\"" + String(mqtt::stateText()) + "\",\"host\":\"" + net::jsonEscape(S.host) + "\",\"port\":" + String(S.port);
   j += ",\"user\":\"" + net::jsonEscape(S.user) + "\",\"pwSet\":" + String(S.pw.length() ? "true" : "false");
   j += ",\"prefix\":\"" + net::jsonEscape(S.prefix) + "\"";
+  j += ",\"hostid\":" + String(S.hostFromId ? "true" : "false") + ",\"netName\":\"" + net::jsonEscape(netName()) + "\"";
   j += ",\"run\":" + String(st.run) + ",\"speed\":" + String(st.speed) + ",\"pwm\":" + String(st.pwm) + ",\"wait\":" + String(st.waitS);
   j += ",\"power\":" + String(mqtt::powerReading());
   j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
@@ -80,6 +96,7 @@ static void addRoutes() {
       n.port = port;
       if (pw.length()) n.pw = pw;
       if (!n.user.length()) n.pw = "";
+      if (r->hasParam("hostid", true)) n.hostFromId = webui::formArg(r, "hostid") == "1";   // older backups don't say
       reconnect = true;
     }
     if (r->hasParam("pwmmax", true)) {
@@ -106,6 +123,7 @@ static void addRoutes() {
     }
     S = n;
     settings::save();
+    syncHostname();
     if (fanChanged) fan::settingsChanged();
     if (reconnect) mqtt::reconnect();
     webui::sendJson(r, fanJson());
@@ -122,11 +140,19 @@ namespace webui {
 // /api/status gets the fan's part (the Status and Settings pages use it).
 void appStatus(String &j) { j += ",\"fan\":" + web::fanJson(); }
 
+// The Network page shows the name without its Save button while it follows the client ID.
+String appHostnameFixed() {
+  using settings::S;
+  if (!S.hostFromId || !settings::idHostname(S.id).length()) return String();
+  return "This name follows the MQTT client ID. To set your own, untick \"Use the client ID as the network name\" on the Settings page.";
+}
+
 // The fan's part of the backup (the broker password only with the passwords ticked).
 void appBackup(String &j, bool secrets) {
   using settings::S;
   j += ",\"fan\":{\"id\":\"" + net::jsonEscape(S.id) + "\",\"host\":\"" + net::jsonEscape(S.host) + "\",\"port\":" + String(S.port);
   j += ",\"user\":\"" + net::jsonEscape(S.user) + "\",\"prefix\":\"" + net::jsonEscape(S.prefix) + "\"";
+  j += ",\"hostid\":" + String(S.hostFromId ? "true" : "false");
   j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
   j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
   j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");

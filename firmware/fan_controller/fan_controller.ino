@@ -24,6 +24,7 @@ void setup() {
   settings::begin();
   fan::begin();                        // outputs off, before anything else can take time
   Serial.printf("\r\n" APP_BANNER " " FW_VERSION "  |  " BOARD_NAME "  |  id %s\r\n", settings::S.id.c_str());
+  web::syncHostname();                 // the network joins with the client ID's name from the start
   webui::begin();
   web::begin();
   webui::start();

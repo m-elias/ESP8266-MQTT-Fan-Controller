@@ -21,12 +21,22 @@ bool validId(const String &s) {
   return true;
 }
 
+String idHostname(const String &id) {
+  String h = id;
+  h.toLowerCase();
+  h.replace('_', '-');
+  while (h.startsWith("-")) h.remove(0, 1);
+  while (h.endsWith("-")) h.remove(h.length() - 1);
+  return h;
+}
+
 void begin() {
   Preferences p;
   p.begin("fan", true);
   String def = "fan-" + String(ESP.getChipId() & 0xFFFF, HEX);
   S.id        = p.getString("id", def);
   if (!validId(S.id)) S.id = def;
+  S.hostFromId = p.getBool("hostid", true);
   S.host      = p.getString("host", "192.168.12.253");
   S.port      = p.getUShort("port", 1883);
   S.user      = p.getString("user", "fans");
@@ -51,6 +61,7 @@ void save() {
   Preferences p;
   p.begin("fan", false);
   p.putString("id", S.id);
+  p.putBool("hostid", S.hostFromId);
   p.putString("host", S.host);
   p.putUShort("port", S.port);
   p.putString("user", S.user);

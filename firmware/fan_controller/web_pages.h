@@ -74,6 +74,9 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
     <div class="form-group"><label for="id">Client ID</label>
       <input type="text" id="id" autocapitalize="none" autocorrect="off" maxlength="23">
       <p class="hint">This fan's name on MQTT, as in <b>farm/fans/<i>ID</i>/cmd/run</b>. Letters, numbers, - and _ ; capitals count.</p></div>
+    <label class="row" style="justify-content:space-between;cursor:pointer;margin:10px 0">
+      <span>Use the client ID as the network name (<b id="hn">…</b>.local)</span><input type="checkbox" id="hostid" style="width:28px;height:28px;flex:none"></label>
+    <p class="hint">On: open this fan at its client ID, in lower case with _ as -. Off: the name set on the Network page.</p>
     <div class="form-group"><label for="host">Broker address</label>
       <input type="text" id="host" autocapitalize="none" autocorrect="off" maxlength="64" placeholder="192.168.12.253"></div>
     <div class="form-group"><label for="port">Port</label><input type="number" id="port" min="1" max="65535" inputmode="numeric"></div>
@@ -122,11 +125,18 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
 const $=id=>document.getElementById(id);
 async function post(url,data){const r=await fetch(url,{method:'POST',body:new URLSearchParams(data)});return {ok:r.ok,text:await r.text()};}
 for(const p of [4,5,12,13,14,15])for(const s of ['rpin','ppin']){const o=document.createElement('option');o.value=p;o.textContent='GPIO '+p;$(s).appendChild(o);}
+// The client ID as a network name, as the device makes it (settings::idHostname).
+const idHost=id=>id.toLowerCase().replace(/_/g,'-').replace(/^-+|-+$/g,'');
+let netName='';
+function showHn(){$('hn').textContent=$('hostid').checked&&idHost($('id').value.trim())?idHost($('id').value.trim()):netName;}
+$('id').addEventListener('input',showHn);$('hostid').addEventListener('change',showHn);
 function show(f){
+  netName=f.netName;$('hostid').checked=f.hostid;
   $('id').value=f.id;$('host').value=f.host;$('port').value=f.port;$('user').value=f.user;$('pw').value='';
   $('pw').placeholder=f.pwSet?'Saved':'Not set';$('prefix').value=f.prefix;
   $('pwmtype').value=f.pwmtype;$('pwmmax').value=f.pwmmax;$('ondelay').value=f.ondelay;$('resume').checked=f.resume;$('after').value=f.after;
   $('rpin').value=f.rpin;$('rhigh').value=f.rhigh?1:0;$('ppin').value=f.ppin;$('phigh').value=f.phigh?1:0;
+  showHn();
 }
 async function load(){try{show((await (await fetch('/api/status',{cache:'no-store'})).json()).fan);}catch(e){}}
 async function save(data,what,restart){
@@ -134,7 +144,18 @@ async function save(data,what,restart){
   if(!r.ok){msg(r.text,false);return;}
   show(JSON.parse(r.text));msg(what+(restart?' saved. Restarting…':' saved.'),true);
 }
-function saveMqtt(){save({id:$('id').value.trim(),host:$('host').value.trim(),port:$('port').value,user:$('user').value.trim(),pw:$('pw').value,prefix:$('prefix').value.trim()},'MQTT settings');}
+async function saveMqtt(){
+  const r=await post('/api/fan/config',{id:$('id').value.trim(),host:$('host').value.trim(),port:$('port').value,user:$('user').value.trim(),
+    pw:$('pw').value,prefix:$('prefix').value.trim(),hostid:$('hostid').checked?'1':'0'});
+  if(!r.ok){msg(r.text,false);return;}
+  const f=JSON.parse(r.text);show(f);
+  // Opened by its .local name and the name changed: follow the device there (sign-ins belong
+  // to an address, so the new name asks for sign-in again), as the Network page does.
+  if(location.hostname.endsWith('.local')&&location.hostname!==f.netName+'.local'){
+    msg('MQTT settings saved. Moving to http://'+f.netName+'.local … you\'ll need to sign in again there.',true);
+    setTimeout(()=>{location.href='http://'+f.netName+'.local/settings';},2500);
+  } else msg('MQTT settings saved.',true);
+}
 function saveFan(){save({pwmtype:$('pwmtype').value,pwmmax:$('pwmmax').value,ondelay:$('ondelay').value,resume:$('resume').checked?'1':'0',after:$('after').value},'Fan settings');}
 function savePins(){save({rpin:$('rpin').value,rhigh:$('rhigh').value,ppin:$('ppin').value,phigh:$('phigh').value},'Pins',true);}
 load();
