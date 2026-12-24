@@ -93,7 +93,9 @@ static void pubStatus() {
 static void pubAllState() {
   String id = WiFi.localIP().toString();
   id += "\r\nMAC: " + WiFi.macAddress().substring(9);
-  id += "\r\nID: " + String(ESP.getChipId());
+  // The end of the MAC, as in the hotspot's name (FanCtl-3B02) and the default client ID (fan-3b02).
+  char tail[8]; snprintf(tail, sizeof tail, "%04x", (unsigned)(ESP.getChipId() & 0xFFFF));
+  id += "\r\nID: " + String(tail);
   pub("msg/id", id.c_str());
   fan::publishState();            // what the fan is doing now; the commands come from the broker's retained ones
 }
