@@ -31,6 +31,7 @@ static void markLast() { if (S.resume) { lastDirty = true; lastDirtyAt = millis(
 
 // PWM pin output for a value 0..1023
 static void writePwm(int v) {
+  if (!FAN_HAS_SPEED) return;
   if (S.pwmType == 0) {                    // frequency: value*2 Hz at 50 %, the inverter divides by 20
     if (v == 0) analogWrite(S.pwmPin, 0);
     else { analogWriteFreq(v * 2); analogWrite(S.pwmPin, 511); }
@@ -53,15 +54,17 @@ static void applySpeed(bool publishCmd) {
   if (publishCmd) pubInt("cmd/pwm", pwm);
 }
 
+// the board's "commanded to run" LED (on when Low), if it has one
+static void cmdLed(bool on) { if (FAN_CMD_LED_PIN >= 0) digitalWrite(FAN_CMD_LED_PIN, on ? LOW : HIGH); }
+
 void begin() {
   analogWriteRange(1023);
   analogWriteFreq(1000);
   pinMode(S.relayPin, OUTPUT);
-  pinMode(S.pwmPin, OUTPUT);
-  pinMode(FAN_STATUS_LED_PIN, OUTPUT);
-  pinMode(FAN_CMD_LED_PIN, OUTPUT);
-  digitalWrite(FAN_STATUS_LED_PIN, HIGH);
-  digitalWrite(FAN_CMD_LED_PIN, HIGH);
+  if (FAN_HAS_SPEED) pinMode(S.pwmPin, OUTPUT);
+  if (FAN_STATUS_LED_PIN >= 0) { pinMode(FAN_STATUS_LED_PIN, OUTPUT); digitalWrite(FAN_STATUS_LED_PIN, HIGH); }
+  if (FAN_CMD_LED_PIN >= 0) pinMode(FAN_CMD_LED_PIN, OUTPUT);
+  cmdLed(false);
   setRelayPin(false);
   writePwm(0);
   // after a power failure the fan waits the full delay before it may start
@@ -89,11 +92,11 @@ void cmdRun(int v) {
     }
     commanded = false;
     setRelayPin(false);
-    digitalWrite(FAN_CMD_LED_PIN, HIGH);
+    cmdLed(false);
     markLast();
   } else if (v == 1) {
     commanded = true;                    // loop() switches the relay on once the delay is over
-    digitalWrite(FAN_CMD_LED_PIN, LOW);
+    cmdLed(true);
     markLast();
   }
   pubRun();
@@ -110,7 +113,7 @@ void cmdPwm(int v) { setPwm(v); }
 
 void cmdPwmType(int t) {
   const uint8_t nt = t ? 1 : 0;
-  if (nt != S.pwmType) { analogWrite(S.pwmPin, 0); S.pwmType = nt; settings::save(); }
+  if (nt != S.pwmType) { if (FAN_HAS_SPEED) analogWrite(S.pwmPin, 0); S.pwmType = nt; settings::save(); }
   pubInt("state/pwmtype", S.pwmType);
   applySpeed(true);
 }
@@ -167,7 +170,7 @@ void loop() {
     settings::saveLast(commanded ? 1 : 0, speedCmd);
   }
 
-  if (now - ledAt >= 2000) { ledAt = now; digitalWrite(FAN_STATUS_LED_PIN, !digitalRead(FAN_STATUS_LED_PIN)); }
+  if (FAN_STATUS_LED_PIN >= 0 && now - ledAt >= 2000) { ledAt = now; digitalWrite(FAN_STATUS_LED_PIN, !digitalRead(FAN_STATUS_LED_PIN)); }
 }
 
 }  // namespace fan

@@ -32,6 +32,7 @@ Last loadLast();
 void saveLast(uint8_t run, uint8_t speed);
 
 bool validPin(int pin);          // a pin that may drive the relay / PWM
+bool validPins(int relay, int pwm);
 bool validId(const String &s);   // letters, digits, - and _ (1..23)
 
 }  // namespace settings

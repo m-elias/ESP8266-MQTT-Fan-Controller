@@ -19,9 +19,17 @@ state if MQTT hasn't connected after N seconds. Off by default.
 The broker, user, password, prefix and ID are set on the Settings page (the ID is case-sensitive).
 
 ## Build
-`scripts/build.sh [version]` (needs arduino-cli with the ESP8266 core 3.1.2 and the libraries in `scripts/libraries.txt`);
-CI builds every push. First flash by USB; later updates from the Update page. There is no rollback on an ESP8266:
-a bad build needs a USB re-flash. `make -C tests/host` runs the fan-rule tests.
+`scripts/build.sh [version] [nodemcu|sonoffpow|esp01]` (needs arduino-cli with the ESP8266 core 3.1.2 and the
+libraries in `scripts/libraries.txt`; no board = all). First flash by USB at `0x0`; later updates from the
+Update page. There is no rollback on an ESP8266: a bad build needs a USB re-flash. `make -C tests/host` runs
+the fan-rule tests.
 
-## Not supported
-1 MB boards (Sonoff POW, ESP-01 relay): no room for the web UI plus a firmware update. Keep those on the old sketch.
+| Board | First flash (USB) | Update page |
+|---|---|---|
+| NodeMCU style, 4 MB | `fan_controller-<version>-ota.bin` | the same file |
+| Sonoff POW, 1 MB (relay only) | `fan_controller-sonoffpow-<version>-usb.bin` | `...-ota.bin` |
+| ESP-01 relay, 1 MB (relay only) | `fan_controller-esp01-<version>-usb.bin` | `...-ota.bin` |
+
+The build packs the web pages compressed, and the 1 MB boards' `-ota.bin` is compressed too (the boot loader
+unpacks it): that is what leaves room for an update in 1 MB. The build stops if it wouldn't. A board refuses
+another board's file.

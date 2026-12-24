@@ -1,2 +1,3 @@
 build/
 tests/host/fan_logic_test
+firmware/fan_controller/pages_gz.h

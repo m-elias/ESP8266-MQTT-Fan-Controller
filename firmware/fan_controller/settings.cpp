@@ -8,9 +8,12 @@ namespace settings {
 Settings S;
 
 bool validPin(int pin) {
-  // 4, 5, 12, 13, 14, 15 are free; 0 is the FLASH button, 2 and 16 are the board's LEDs, 1/3 the serial port
-  return pin == 4 || pin == 5 || pin == 12 || pin == 13 || pin == 14 || pin == 15;
+  static const uint8_t pins[] = FAN_PINS;
+  for (uint8_t p : pins) if (p == pin) return true;
+  return false;
 }
+
+bool validPins(int relay, int pwm) { return validPin(relay) && (!FAN_HAS_SPEED || (validPin(pwm) && pwm != relay)); }
 
 bool validId(const String &s) {
   if (s.length() < 1 || s.length() > 23) return false;
@@ -34,7 +37,7 @@ void begin() {
   S.prefix    = p.getString("prefix", "farm/fans");
   S.pwmType   = p.getUChar("pwmtype", 0) ? 1 : 0;
   S.pwmMax    = constrain((int)p.getUShort("pwmmax", 300), 0, 1023);
-  S.onDelay   = constrain((int)p.getUChar("ondelay", 60), 5, 120);
+  S.onDelay   = constrain((int)p.getUChar("ondelay", FAN_DEFAULT_ONDELAY), 5, 120);
   S.resume    = p.getBool("resume", false);
   S.resumeAfter = constrain((int)p.getUShort("after", 120), 10, 3600);
   S.relayPin  = p.getUChar("rpin", FAN_DEFAULT_RELAY_PIN);
@@ -42,7 +45,7 @@ void begin() {
   S.pwmPin    = p.getUChar("ppin", FAN_DEFAULT_PWM_PIN);
   S.pwmHigh   = p.getBool("phigh", FAN_DEFAULT_PWM_HIGH);
   p.end();
-  if (!validPin(S.relayPin) || !validPin(S.pwmPin) || S.relayPin == S.pwmPin) {
+  if (!validPins(S.relayPin, S.pwmPin)) {
     S.relayPin = FAN_DEFAULT_RELAY_PIN; S.pwmPin = FAN_DEFAULT_PWM_PIN;
   }
 }

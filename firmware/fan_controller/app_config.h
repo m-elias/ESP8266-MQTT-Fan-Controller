@@ -6,7 +6,14 @@
 #define APP_BANNER          "MQTT Fan Controller"
 #define APP_HOSTNAME        "fan-controller"       // default <name>.local
 #define APP_HOTSPOT_PREFIX  "FanCtl-"              // + last 4 hex digits of the MAC
-#define APP_FW_MARKER       "MQTTFANCTL-FW"        // must be in every firmware image
+// Must be in every firmware image; one per board, so a board refuses another board's file.
+#if defined(BOARD_SONOFF_POW)
+#define APP_FW_MARKER       "MQTTFANCTL.POW-FW"
+#elif defined(BOARD_ESP01_RELAY)
+#define APP_FW_MARKER       "MQTTFANCTL.ESP01-FW"
+#else
+#define APP_FW_MARKER       "MQTTFANCTL-FW"
+#endif
 #define APP_COOKIE          "fanctl"               // sign-in cookie name
 
 // ---- the shared web UI (src/webui, esp-webui-core): see its webui_config.h ----

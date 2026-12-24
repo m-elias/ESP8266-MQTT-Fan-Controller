@@ -16,16 +16,16 @@ static const char STATUS_PAGE[] PROGMEM = PAGE_HEAD("Status - " APP_NAME) R"rawl
     )rawliteral" H2 R"rawliteral(Fan</h2>
     <div class="status-item"><span>State</span><span id="run">…</span></div>
     <div class="status-item"><span id="waitL">Delay</span><span id="wait">…</span></div>
-    <div class="status-item"><span>Speed</span><span id="speed">…</span></div>
-    <div class="status-item"><span>Output</span><span id="pwm">…</span></div>
+    <div class="status-item sp"><span>Speed</span><span id="speed">…</span></div>
+    <div class="status-item sp"><span>Output</span><span id="pwm">…</span></div>
     <div class="status-item"><span>Power reading</span><span id="power">…</span></div>
     <div class="btn-row" style="margin-top:12px">
       <button class="touch-button" onclick="send({run:1})">Start</button>
       <button class="touch-button secondary" onclick="send({run:0})">Stop</button>
     </div>
-    <div class="form-group" style="margin-top:12px"><label for="sp">Speed (%)</label>
+    <div class="form-group sp" style="margin-top:12px"><label for="sp">Speed (%)</label>
       <input type="number" id="sp" min="0" max="100" step="1" inputmode="numeric"></div>
-    <button class="touch-button" onclick="send({speed:$('sp').value})">Set speed</button>
+    <button class="touch-button sp" onclick="send({speed:$('sp').value})">Set speed</button>
     <p class="hint">The same commands as over MQTT. While the broker is connected they are also saved there, so they are what the fan comes back to after a restart.</p>
   </div>
   <div class="card">
@@ -46,6 +46,7 @@ async function post(url,data){const r=await fetch(url,{method:'POST',body:new UR
 let editing=false;
 $('sp').addEventListener('focus',()=>editing=true);
 function show(f){
+  if(!f.hasSpeed)document.querySelectorAll('.sp').forEach(e=>e.style.display='none');
   $('run').innerHTML=f.run==1?'<span class="badge ok">Running</span>':f.run==2?'<span class="badge warn">Starting</span>':'<span class="badge">Stopped</span>';
   $('waitL').textContent=f.run==1?'Delay after a stop':'Waiting to start';
   $('wait').textContent=f.run==1||f.wait>0?f.wait+' s':'—';
@@ -89,9 +90,9 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
   </div>
   <div class="card">
     )rawliteral" H2 R"rawliteral(Fan</h2>
-    <div class="form-group"><label for="pwmtype">Speed output</label>
+    <div class="form-group sp"><label for="pwmtype">Speed output</label>
       <select id="pwmtype"><option value="0">Frequency (inverter input)</option><option value="1">Analog (duty cycle)</option></select></div>
-    <div class="form-group"><label for="pwmmax">Output at 100 % speed</label><input type="number" id="pwmmax" min="0" max="1023" inputmode="numeric">
+    <div class="form-group sp"><label for="pwmmax">Output at 100 % speed</label><input type="number" id="pwmmax" min="0" max="1023" inputmode="numeric">
       <p class="hint">0 to 1023. In frequency mode the pin runs at twice this number in Hz (300 gives 600 Hz); the inverter divides that by 20.</p></div>
     <div class="form-group"><label for="ondelay">Start delay (seconds)</label><input type="number" id="ondelay" min="5" max="120" inputmode="numeric">
       <p class="hint">How long the relay waits after a stop (at full speed; less at lower speeds, never under 5 s) and after power returns, so the inverter has stopped.</p></div>
@@ -106,10 +107,10 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
     <div class="form-group"><label for="rpin">Relay pin (GPIO)</label><select id="rpin"></select></div>
     <div class="form-group"><label for="rhigh">Relay switches on when the pin is</label>
       <select id="rhigh"><option value="1">High</option><option value="0">Low</option></select></div>
-    <div class="form-group"><label for="ppin">Speed pin (GPIO)</label><select id="ppin"></select></div>
-    <div class="form-group"><label for="phigh">Analog output is on when the pin is</label>
+    <div class="form-group sp"><label for="ppin">Speed pin (GPIO)</label><select id="ppin"></select></div>
+    <div class="form-group sp"><label for="phigh">Analog output is on when the pin is</label>
       <select id="phigh"><option value="1">High</option><option value="0">Low</option></select></div>
-    <p class="hint">NodeMCU labels: GPIO 12 = D6, 13 = D7, 14 = D5, 5 = D1, 4 = D2, 15 = D8. Saving changes here restarts the controller, which switches the fan off for a moment.</p>
+    <p class="hint"><span class="sp">NodeMCU labels: GPIO 12 = D6, 13 = D7, 14 = D5, 5 = D1, 4 = D2, 15 = D8. </span>Saving changes here restarts the controller, which switches the fan off for a moment.</p>
     <button class="touch-button" onclick="savePins()">Save and restart</button>
   </div>
   )rawliteral" WEBUI_CARD_ACCENT WEBUI_CARD_ADMIN_PASSWORD R"rawliteral(
@@ -121,8 +122,9 @@ static const char SETTINGS_PAGE[] PROGMEM = PAGE_HEAD("Settings - " APP_NAME) R"
 <script>
 const $=id=>document.getElementById(id);
 async function post(url,data){const r=await fetch(url,{method:'POST',body:new URLSearchParams(data)});return {ok:r.ok,text:await r.text()};}
-for(const p of [4,5,12,13,14,15])for(const s of ['rpin','ppin']){const o=document.createElement('option');o.value=p;o.textContent='GPIO '+p;$(s).appendChild(o);}
 function show(f){
+  if(!f.hasSpeed)document.querySelectorAll('.sp').forEach(e=>e.style.display='none');
+  if(!$('rpin').options.length)for(const p of f.pins)for(const s of ['rpin','ppin'])$(s).add(new Option('GPIO '+p,p));
   $('id').value=f.id;$('host').value=f.host;$('port').value=f.port;$('user').value=f.user;$('pw').value='';
   $('pw').placeholder=f.pwSet?'Saved':'Not set';$('prefix').value=f.prefix;
   $('pwmtype').value=f.pwmtype;$('pwmmax').value=f.pwmmax;$('ondelay').value=f.ondelay;$('resume').checked=f.resume;$('after').value=f.after;

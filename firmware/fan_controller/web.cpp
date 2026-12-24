@@ -3,10 +3,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "web.h"
 #include "web_pages.h"
+#include "board.h"
 #include "settings.h"
 #include "fan.h"
 #include "mqtt.h"
 #include "src/webui/webui.h"
+#if WEBUI_PAGES_GZ
+#include "pages_gz.h"
+#endif
 #include "src/webui/net.h"
 #include "src/webui/ota.h"
 #include "src/webui/restarts.h"
@@ -23,6 +27,10 @@ static String fanJson() {
   j += ",\"prefix\":\"" + net::jsonEscape(S.prefix) + "\"";
   j += ",\"run\":" + String(st.run) + ",\"speed\":" + String(st.speed) + ",\"pwm\":" + String(st.pwm) + ",\"wait\":" + String(st.waitS);
   j += ",\"power\":" + String(mqtt::powerReading());
+  static const uint8_t pins[] = FAN_PINS;
+  j += FAN_HAS_SPEED ? ",\"hasSpeed\":true,\"pins\":[" : ",\"hasSpeed\":false,\"pins\":[";
+  for (size_t i = 0; i < sizeof pins; i++) { if (i) j += ','; j += String(pins[i]); }
+  j += "]";
   j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
   j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
   j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");
@@ -40,8 +48,8 @@ static bool validPrefix(const String &p) {
 }
 
 static void addRoutes() {
-  webui::server().on("/", HTTP_GET, [](AsyncWebServerRequest *r) { webui::sendPage(r, STATUS_PAGE); });
-  webui::server().on("/settings", HTTP_GET, [](AsyncWebServerRequest *r) { webui::sendPage(r, SETTINGS_PAGE); });
+  webui::server().on("/", HTTP_GET, [](AsyncWebServerRequest *r) { WEBUI_SEND_PAGE(r, STATUS_PAGE); });
+  webui::server().on("/settings", HTTP_GET, [](AsyncWebServerRequest *r) { WEBUI_SEND_PAGE(r, SETTINGS_PAGE); });
 
   // Start / stop / speed, as an MQTT command would. Also sent to the broker (retained) so what it
   // holds is what the fan is doing.
@@ -97,12 +105,12 @@ static void addRoutes() {
     }
     if (r->hasParam("rpin", true)) {
       const int rp = webui::formArg(r, "rpin").toInt(), pp = webui::formArg(r, "ppin").toInt();
-      if (!settings::validPin(rp) || !settings::validPin(pp)) { r->send(400, "text/plain", "Pick pins from the lists."); return; }
-      if (rp == pp) { r->send(400, "text/plain", "The relay and the speed output need different pins."); return; }
-      n.relayPin = rp; n.pwmPin = pp;
+      if (!settings::validPin(rp) || (FAN_HAS_SPEED && !settings::validPin(pp))) { r->send(400, "text/plain", "Pick pins from the lists."); return; }
+      if (!settings::validPins(rp, pp)) { r->send(400, "text/plain", "The relay and the speed output need different pins."); return; }
+      n.relayPin = rp; n.pwmPin = FAN_HAS_SPEED ? pp : S.pwmPin;
       n.relayHigh = webui::formArg(r, "rhigh") == "1";
       n.pwmHigh = webui::formArg(r, "phigh") == "1";
-      restart = rp != S.relayPin || pp != S.pwmPin || n.relayHigh != S.relayHigh || n.pwmHigh != S.pwmHigh;
+      restart = rp != S.relayPin || n.pwmPin != S.pwmPin || n.relayHigh != S.relayHigh || n.pwmHigh != S.pwmHigh;
     }
     S = n;
     settings::save();

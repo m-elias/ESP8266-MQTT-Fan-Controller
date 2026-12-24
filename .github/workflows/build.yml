@@ -36,10 +36,8 @@ jobs:
       - name: Build
         run: scripts/build.sh ci
       - name: Size
-        run: |
-          ls -l build/*.bin
-          arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2:eesz=4M2M firmware/fan_controller 2>&1 | grep -E "Sketch|Global|IROM|IRAM|BSS|DATA" || true
+        run: ls -l build/*.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: fan_controller-ota
-          path: build/*-ota.bin
+          name: fan_controller
+          path: build/*.bin
