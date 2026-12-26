@@ -4,6 +4,10 @@
 #include "settings.h"
 #include "mqtt.h"
 #include "board.h"
+#include "src/webui/devlog.h"
+extern "C" {
+#include <user_interface.h>   // rst_info, REASON_*
+}
 
 namespace fan {
 
@@ -21,13 +25,29 @@ static uint32_t ledAt = 0;
 
 static void setRelayPin(bool on) { digitalWrite(S.relayPin, on == S.relayHigh ? HIGH : LOW); relayOn = on; }
 
+// What the fan is doing, kept in the RTC memory (it survives a restart, not a power cut), so a
+// restart that leaves the pins as they were (a firmware restart, a crash, the watchdog) doesn't
+// stop the fan: it carries on at once. After power-on or the reset pin it starts off, as always.
+struct Rtc { uint32_t magic; uint8_t run, relay, speed, pad; uint32_t check; };
+static const uint32_t RTC_WORD = 64;            // after the restart record (words 32-45)
+static const uint32_t RTC_MAGIC = 0x46414E31;   // "FAN1"
+static uint32_t rtcSum(const Rtc &r) { return (r.magic ^ (r.run | r.relay << 8 | r.speed << 16)) * 2654435761u; }
+static void rtcSave() {
+  Rtc r = { RTC_MAGIC, (uint8_t)(commanded ? 1 : 0), (uint8_t)(relayOn ? 1 : 0), (uint8_t)speedCmd, 0, 0 };
+  r.check = rtcSum(r);
+  ESP.rtcUserMemoryWrite(RTC_WORD, (uint32_t *)&r, sizeof r);
+}
+static bool rtcLoad(Rtc &r) {
+  return ESP.rtcUserMemoryRead(RTC_WORD, (uint32_t *)&r, sizeof r) && r.magic == RTC_MAGIC && r.check == rtcSum(r) && r.speed <= 100;
+}
+
 static void pubInt(const char *sub, int v) {
   char b[12]; itoa(v, b, 10); mqtt::pub(sub, b);
 }
 
 static void pubRun() { char b[2] = {(char)('0' + fanlogic::runState(relayOn, commanded)), 0}; mqtt::pub("state/run", b); }
 
-static void markLast() { if (S.resume) { lastDirty = true; lastDirtyAt = millis(); } }
+static void markLast() { rtcSave(); if (S.resume) { lastDirty = true; lastDirtyAt = millis(); } }
 
 // PWM pin output for a value 0..1023
 static void writePwm(int v) {
@@ -56,17 +76,35 @@ static void applySpeed(bool publishCmd) {
 void begin() {
   analogWriteRange(1023);
   analogWriteFreq(1000);
+  const rst_info *ri = ESP.getResetInfoPtr();
+  const uint8_t why = ri ? (uint8_t)ri->reason : (uint8_t)REASON_DEFAULT_RST;
+  Rtc r;
+  const bool was = rtcLoad(r) && why != REASON_DEFAULT_RST && why != REASON_EXT_SYS_RST && why != REASON_DEEP_SLEEP_AWAKE;
+  // The pins kept their level through these restarts: a relay that was on stays on (written
+  // before the pin becomes an output again, so it never drops).
+  const bool keepRelay = was && r.relay && (why == REASON_SOFT_RESTART || why == REASON_EXCEPTION_RST || why == REASON_SOFT_WDT_RST);
+  setRelayPin(keepRelay);
   pinMode(S.relayPin, OUTPUT);
   pinMode(S.pwmPin, OUTPUT);
   pinMode(FAN_STATUS_LED_PIN, OUTPUT);
   pinMode(FAN_CMD_LED_PIN, OUTPUT);
   digitalWrite(FAN_STATUS_LED_PIN, HIGH);
   digitalWrite(FAN_CMD_LED_PIN, HIGH);
-  setRelayPin(false);
   writePwm(0);
   // after a power failure the fan waits the full delay before it may start
-  lockActive = true; lockStart = millis(); lockLen = (uint32_t)S.onDelay * 1000UL;
+  lockActive = !keepRelay; lockStart = millis(); lockLen = (uint32_t)S.onDelay * 1000UL;
   if (lockLen < fanlogic::MIN_OFF_MS) lockLen = fanlogic::MIN_OFF_MS;
+  if (was && r.run) {                      // carry on: the speed now, the relay at once or after its delay
+    commanded = true;
+    speedCmd = r.speed;
+    pwmCmd = fanlogic::speedToPwm(speedCmd, S.pwmMax);
+    writePwm(pwmCmd);
+    digitalWrite(FAN_CMD_LED_PIN, LOW);
+    char b[80];
+    snprintf(b, sizeof b, "carrying on after the restart: running at %d %%%s", speedCmd, keepRelay ? "" : " once the start delay is over");
+    devlog::add("fan", b);
+  }
+  rtcSave();
 }
 
 State state() {
@@ -150,6 +188,7 @@ void loop() {
   if (lockActive && now - lockStart >= lockLen) lockActive = false;
   if (commanded && !relayOn && !lockActive) {
     setRelayPin(true);
+    rtcSave();
     pubRun();
   }
 

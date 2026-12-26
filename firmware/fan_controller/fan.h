@@ -13,7 +13,7 @@ struct State {
   uint32_t waitS;     // seconds until the relay may switch on; while running, the delay that applies after a stop
 };
 
-void begin();        // pins, outputs safe (off). Only at boot: a Wi-Fi or MQTT loss never calls this.
+void begin();        // pins, outputs safe (off), or as before a firmware restart (RTC). Only at boot.
 void loop();         // the delay timer, resume option, LEDs
 State state();
 

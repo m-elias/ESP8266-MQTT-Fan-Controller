@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "settings.h"
 #include "board.h"
+#include "app_config.h"   // FAN_MQTT_* (secrets.h)
 #include "src/webui/platform.h"   // Preferences (on the ESP8266, a stand-in on LittleFS)
 
 namespace settings {
@@ -21,27 +22,54 @@ bool validId(const String &s) {
   return true;
 }
 
-String idHostname(const String &id) {
-  String h = id;
-  h.toLowerCase();
-  h.replace('_', '-');
-  while (h.startsWith("-")) h.remove(0, 1);
-  while (h.endsWith("-")) h.remove(h.length() - 1);
-  return h;
+static char s_mac4[5], s_devId[12];
+const char *mac4() {
+  if (!s_mac4[0]) snprintf(s_mac4, sizeof s_mac4, "%04x", (unsigned)(ESP.getChipId() & 0xFFFF));
+  return s_mac4;
+}
+const char *deviceId() {
+  if (!s_devId[0]) snprintf(s_devId, sizeof s_devId, "fan-%s", mac4());
+  return s_devId;
+}
+const char *topicName() { return S.name.length() ? S.name.c_str() : deviceId(); }
+
+bool setName(const String &name) {
+  if (name.length() && !validId(name)) return false;
+  if (name == S.name) return true;
+  S.name = name;
+  Preferences p;
+  p.begin("fan", false);
+  if (name.length()) p.putString("name", name); else p.remove("name");
+  p.end();
+  return true;
+}
+
+static bool s_brokerSaved = false;
+bool brokerOverridden() { return s_brokerSaved; }
+
+void brokerDefaults() {
+  Preferences p;
+  p.begin("fan", false);
+  for (const char *k : {"host", "port", "user", "pw", "prefix"}) p.remove(k);
+  p.end();
+  s_brokerSaved = false;
+  S.host = FAN_MQTT_HOST; S.port = FAN_MQTT_PORT; S.user = FAN_MQTT_USER; S.pw = FAN_MQTT_PASS; S.prefix = FAN_MQTT_PREFIX;
 }
 
 void begin() {
   Preferences p;
   p.begin("fan", true);
-  String def = "fan-" + String(ESP.getChipId() & 0xFFFF, HEX);
-  S.id        = p.getString("id", def);
-  if (!validId(S.id)) S.id = def;
-  S.hostFromId = p.getBool("hostid", true);
-  S.host      = p.getString("host", "192.168.12.253");
-  S.port      = p.getUShort("port", 1883);
-  S.user      = p.getString("user", "fans");
-  S.pw        = p.getString("pw", "");
-  S.prefix    = p.getString("prefix", "farm/fans");
+  // The name: saved as "name"; before this firmware the client ID ("id") was also the topics'
+  // name, so a unit with a changed one keeps its topics.
+  S.name      = p.getString("name", "");
+  if (!S.name.length()) { const String old = p.getString("id", ""); if (old.length() && old != deviceId()) S.name = old; }
+  if (S.name.length() && !validId(S.name)) S.name = "";
+  s_brokerSaved = p.isKey("host");
+  S.host      = p.getString("host", FAN_MQTT_HOST);
+  S.port      = p.getUShort("port", FAN_MQTT_PORT);
+  S.user      = p.getString("user", FAN_MQTT_USER);
+  S.pw        = p.getString("pw", FAN_MQTT_PASS);
+  S.prefix    = p.getString("prefix", FAN_MQTT_PREFIX);
   S.pwmType   = p.getUChar("pwmtype", 0) ? 1 : 0;
   S.pwmMax    = constrain((int)p.getUShort("pwmmax", 300), 0, 1023);
   S.onDelay   = constrain((int)p.getUChar("ondelay", 60), 5, 120);
@@ -57,16 +85,10 @@ void begin() {
   }
 }
 
+// The fan settings (the broker is saveBroker()'s, the name setName()'s).
 void save() {
   Preferences p;
   p.begin("fan", false);
-  p.putString("id", S.id);
-  p.putBool("hostid", S.hostFromId);
-  p.putString("host", S.host);
-  p.putUShort("port", S.port);
-  p.putString("user", S.user);
-  p.putString("pw", S.pw);
-  p.putString("prefix", S.prefix);
   p.putUChar("pwmtype", S.pwmType);
   p.putUShort("pwmmax", S.pwmMax);
   p.putUChar("ondelay", S.onDelay);
@@ -77,6 +99,18 @@ void save() {
   p.putUChar("ppin", S.pwmPin);
   p.putBool("phigh", S.pwmHigh);
   p.end();
+}
+
+void saveBroker() {
+  Preferences p;
+  p.begin("fan", false);
+  p.putString("host", S.host);
+  p.putUShort("port", S.port);
+  p.putString("user", S.user);
+  p.putString("pw", S.pw);
+  p.putString("prefix", S.prefix);
+  p.end();
+  s_brokerSaved = true;
 }
 
 Last loadLast() {

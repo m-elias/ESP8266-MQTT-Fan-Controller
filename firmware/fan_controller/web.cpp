@@ -1,50 +1,211 @@
-// MQTT fan controller: its own web pages and APIs. The shared parts (network, sign-in, firmware
-// updates, Network and Update pages, styles) come from esp-webui-core (src/webui).
+// MQTT fan controller: its one plain web page. Inline style, no scripts, nothing that refreshes by
+// itself: one request per page load, which is what keeps the ESP8266's memory free.
+// The network, sign-in, firmware updates and log come from the shared core (src/webui); its own
+// pages and routes aren't used.
+//
+// The server runs only while it may be needed, and is removed (with its routes) otherwise:
+//  - until set-up is done (admin password set and the broker reached once),
+//  - for the first 10 minutes after start-up,
+//  - while the setup hotspot is open,
+//  - while Wi-Fi works but the broker has been gone for 2 minutes,
+//  - after <prefix>/<name>/webui gets "1" ("0" turns it off),
+//  - and for 30 minutes after each visit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "web.h"
-#include "web_pages.h"
+#include "app_config.h"
 #include "settings.h"
 #include "fan.h"
 #include "mqtt.h"
 #include "src/webui/webui.h"
 #include "src/webui/net.h"
 #include "src/webui/ota.h"
+#include "src/webui/auth.h"
+#include "src/webui/devlog.h"
 #include "src/webui/restarts.h"
+#include <ESP8266WiFi.h>
+#include <ESPAsyncWebServer.h>
+
+#ifndef FW_VERSION
+#define FW_VERSION "dev"
+#endif
 
 namespace web {
 
 using settings::S;
 
-// The network name: the client ID's (when it follows it), else the one saved on the Network page.
-// (A change is applied by the network code's loop, so right after a save this is already the new one.)
-static String netName() {
-  const String h = settings::idHostname(S.id);
-  return S.hostFromId && h.length() ? h : net::hostname();
+static const uint32_t START_MS     = 10UL * 60 * 1000;   // on after start-up
+static const uint32_t IDLE_OFF_MS  = 30UL * 60 * 1000;   // off after this long with no visit
+static const uint32_t MQTT_LOST_MS = 2UL * 60 * 1000;    // on when the broker has been gone this long
+
+static AsyncWebServer *s_srv = nullptr;
+static AsyncHeaderFreeMiddleware s_headers;
+static uint32_t s_lastVisit = 0, s_remoteUntil = 0;
+static bool s_startOver = false;        // the start-up window has passed, or "0" came over MQTT
+static String s_note;                   // one message for the next page load
+static bool s_noteBad = false;
+static String s_upErr;
+static bool s_upDone = false;
+
+bool on() { return s_srv != nullptr; }
+
+static void note(const String &t, bool bad = false) { s_note = t; s_noteBad = bad; }
+
+static String esc(const String &s) {
+  String o; o.reserve(s.length() + 8);
+  for (char c : s) {
+    switch (c) {
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      default: o += c;
+    }
+  }
+  return o;
 }
 
-// The network name follows the client ID (S.hostFromId). The shared network code applies it in
-// its loop, mDNS too, so no restart; before it starts, it joins with the name from the outset.
-void syncHostname() {
-  if (!S.hostFromId) return;
-  const String h = settings::idHostname(S.id);
-  if (h.length() && h != net::hostname()) net::setHostname(h);
+static bool admin(AsyncWebServerRequest *r) { return auth::adminSet() && auth::roleOf(r) == auth::Role::Admin; }
+
+static String kb(uint32_t b) { return String((b + 512) / 1024) + " KB"; }
+
+static String upText(uint32_t s) {
+  char b[24];
+  if (s >= 86400) snprintf(b, sizeof b, "%lu d %lu h", (unsigned long)(s / 86400), (unsigned long)(s / 3600 % 24));
+  else if (s >= 3600) snprintf(b, sizeof b, "%lu h %lu min", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60));
+  else snprintf(b, sizeof b, "%lu min", (unsigned long)(s / 60));
+  return b;
 }
 
-static String fanJson() {
-  const fan::State st = fan::state();
-  String j = "{\"id\":\"" + net::jsonEscape(S.id) + "\",\"mqtt\":" + String(mqtt::connected() ? "true" : "false");
-  j += ",\"mqttText\":\"" + String(mqtt::stateText()) + "\",\"host\":\"" + net::jsonEscape(S.host) + "\",\"port\":" + String(S.port);
-  j += ",\"user\":\"" + net::jsonEscape(S.user) + "\",\"pwSet\":" + String(S.pw.length() ? "true" : "false");
-  j += ",\"prefix\":\"" + net::jsonEscape(S.prefix) + "\"";
-  j += ",\"hostid\":" + String(S.hostFromId ? "true" : "false") + ",\"netName\":\"" + net::jsonEscape(netName()) + "\"";
-  j += ",\"run\":" + String(st.run) + ",\"speed\":" + String(st.speed) + ",\"pwm\":" + String(st.pwm) + ",\"wait\":" + String(st.waitS);
-  j += ",\"power\":" + String(mqtt::powerReading());
-  j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
-  j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
-  j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");
-  j += ",\"ppin\":" + String(S.pwmPin) + ",\"phigh\":" + String(S.pwmHigh ? "true" : "false") + "}";
-  return j;
+static String row(const char *k, const String &v) { return "<tr><th>" + String(k) + "</th><td>" + v + "</td></tr>"; }
+
+static const char STYLE[] PROGMEM =
+  "body{font:16px/1.4 system-ui,sans-serif;margin:0 auto;max-width:640px;padding:12px;background:#f4f5f7;color:#1f2933}"
+  "h1{font-size:22px;margin:4px 0 12px}h1 small{color:#6b7280;font-size:15px;font-weight:normal}"
+  "h2{font-size:17px;margin:20px 0 8px}section{background:#fff;border-radius:8px;padding:10px 14px;margin:10px 0}"
+  "table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:4px 6px;border-bottom:1px solid #eef0f3;vertical-align:top}"
+  "th{color:#6b7280;font-weight:normal;width:38%}input{font:inherit;padding:7px;width:100%;box-sizing:border-box;margin:3px 0 8px;"
+  "border:1px solid #cfd4da;border-radius:6px}button{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:#2f6fb2;"
+  "color:#fff;margin:2px 4px 2px 0}button.alt{background:#6b7280}button.bad{background:#b83b3b}"
+  "pre{white-space:pre-wrap;font-size:12px;margin:0}.note{padding:8px 12px;border-radius:6px;background:#dff3e4}"
+  ".note.bad{background:#fbe0e0}.hint{color:#6b7280;font-size:13px;margin:0 0 6px}form{margin:0}";
+
+// The page, sent in pieces as the connection takes them (no big String held).
+static bool piece(int i, String &o, bool setup, bool signedIn) {
+  switch (i) {
+    case 0: {
+      o = F("<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<link rel=icon href='data:,'><title>");
+      o += esc(settings::topicName()); o += F(" - " APP_NAME "</title><style>");
+      o += FPSTR(STYLE);
+      o += F("</style></head><body><h1>");
+      o += esc(settings::topicName());
+      if (S.name.length()) { o += F(" <small>"); o += settings::deviceId(); o += F("</small>"); }
+      o += F("</h1>");
+      if (s_note.length()) { o += String("<p class='note") + (s_noteBad ? " bad" : "") + "'>" + esc(s_note) + "</p>"; s_note = ""; }
+      return true;
+    }
+    case 1:
+      if (setup) {
+        o = F("<section><h2>Set the admin password</h2><form method=post action=/setup>"
+              "<input type=password name=pw minlength=8 required autocomplete=new-password placeholder='8 characters or more'>"
+              "<input type=password name=pw2 required autocomplete=new-password placeholder='The same again'>"
+              "<button>Save</button></form></section></body></html>");
+        return true;
+      }
+      if (!signedIn) {
+        o = F("<section><h2>Sign in</h2><form method=post action=/login>"
+              "<input type=password name=pw required autocomplete=current-password placeholder='Admin password'>"
+              "<button>Sign in</button></form><p class=hint>Forgot it? Hold the board's FLASH button for 10 seconds.</p>"
+              "</section></body></html>");
+        return true;
+      }
+      {
+        const bool linked = WiFi.status() == WL_CONNECTED;
+        o = F("<section><h2>Status</h2><table>");
+        o += row("Firmware", FW_VERSION);
+        o += row("Running for", upText(millis() / 1000));
+        o += row("Memory", "free " + kb(webui::memFree()) + ", lowest " + kb(webui::memLowest()) + ", biggest block " + kb(webui::memBlock()));
+        String w = String(net::modeName());
+        if (linked) w = "\"" + esc(net::activeSsid()) + "\", " + String(WiFi.RSSI()) + " dBm, " + WiFi.BSSIDstr() + " ch " + String(WiFi.channel());
+        if (net::mode() == net::Mode::Hotspot) w += ", hotspot " + net::hotspotSsid() + " up";
+        o += row("Wi-Fi", w);
+        o += row("Address", net::ip().toString() + ", " + String(settings::deviceId()) + ".local");
+      }
+      return true;
+    case 2: {
+      if (setup || !signedIn) return false;
+      const fan::State st = fan::state();
+      o = row("MQTT", esc(mqtt::stateText()) + ", " + esc(S.host) + ":" + String(S.port) + (settings::brokerOverridden() ? " (set here)" : " (built in)"));
+      o += row("Client ID", settings::deviceId());
+      o += row("Topics", esc(S.prefix) + "/" + esc(settings::topicName()) + "/...");
+      o += row("Fan", String(st.run == 1 ? "running" : st.run == 2 ? "starting" : "stopped") + ", " + String(st.speed) + " %, output " + String(st.pwm));
+      o += F("</table></section>");
+      return true;
+    }
+    case 3: {
+      o = F("<section><h2>Log</h2><pre>");
+      char line[100]; uint32_t at;
+      for (int k = 0; devlog::line(k, line, sizeof line, at); k++) {
+        const uint32_t s = at / 1000;
+        char t[16]; snprintf(t, sizeof t, s < 3600 ? "%4lus " : "%3luh%02lum ", (unsigned long)(s < 3600 ? s : s / 3600), (unsigned long)(s / 60 % 60));
+        o += t; o += esc(line); o += '\n';
+      }
+      o += F("</pre></section>");
+      return true;
+    }
+    case 4:
+      o = F("<section><h2>Firmware update</h2><form method=post action=/update enctype=multipart/form-data>"
+            "<input type=file name=fw accept=.bin required><button>Install</button></form>"
+            "<p class=hint>The -ota.bin file. The controller restarts with it; the fan carries on.</p></section>"
+            "<section><h2>Name</h2><form method=post action=/name>"
+            "<input name=name maxlength=23 pattern='[A-Za-z0-9_\\-]*' value='");
+      o += esc(S.name);
+      o += F("' placeholder='");
+      o += settings::deviceId();
+      o += F("'><button>Save</button></form><p class=hint>The topics' name: ");
+      o += esc(S.prefix);
+      o += F("/<i>name</i>/... Letters, numbers, - and _; empty uses the device ID. Also set by a retained message on ");
+      o += esc(S.prefix) + "/dev/" + settings::mac4() + "/name.</p></section>";
+      return true;
+    case 5:
+      o = F("<section><h2>Wi-Fi</h2><form method=post action=/wifi><input name=ssid maxlength=32 required placeholder='Network name' value='");
+      o += esc(net::savedSsid());
+      o += F("'><input type=password name=pass maxlength=64 placeholder='Password (blank keeps the saved one)'>"
+             "<button>Save and join</button></form>");
+      if (strlen(FAN_WIFI_SSID) && net::savedSsid() != FAN_WIFI_SSID) {
+        o += F("<form method=post action=/wifi><input type=hidden name=builtin value=1><button class=alt>Use the built-in network (");
+        o += esc(FAN_WIFI_SSID);
+        o += F(")</button></form>");
+      }
+      o += F("<p class=hint>Joining another network ends this visit; open the page again on that network.</p></section>");
+      return true;
+    case 6:
+      o = F("<section><h2>Broker</h2><form method=post action=/broker><input name=host maxlength=64 required placeholder='Address' value='");
+      o += esc(S.host) + F("'><input name=port type=number min=1 max=65535 value='") + String(S.port);
+      o += F("'><input name=user maxlength=32 placeholder='User (empty if none)' value='") + esc(S.user);
+      o += F("'><input type=password name=pw maxlength=48 placeholder='Password (blank keeps the saved one)'>"
+             "<input name=prefix maxlength=40 required value='") + esc(S.prefix);
+      o += F("'><button>Save</button></form>");
+      if (settings::brokerOverridden()) o += F("<form method=post action=/broker><input type=hidden name=builtin value=1><button class=alt>Use the built-in broker</button></form>");
+      o += F("</section>");
+      return true;
+    case 7:
+      o = F("<section><h2>This controller</h2><form method=post action=/restart style='display:inline'><button class=alt>Restart</button></form>"
+            "<form method=post action=/logout style='display:inline'><button class=alt>Sign out</button></form>"
+            "<p class=hint>This page turns itself off after 30 minutes without a visit. It comes back for 10 minutes after "
+            "a start-up, while the hotspot is open, when the broker has been gone 2 minutes, or with \"1\" on ");
+      o += esc(S.prefix) + "/" + esc(settings::topicName()) + F("/webui.</p></section></body></html>");
+      return true;
+  }
+  return false;
 }
+
+static void sendPage(AsyncWebServerRequest *r) {
+  const bool setup = !auth::adminSet(), signedIn = admin(r);
+  webui::sendPieces(r, "text/html", [setup, signedIn](int i, String &o) { return piece(i, o, setup, signedIn); });
+}
+
+static String arg(AsyncWebServerRequest *r, const char *k) { String v = webui::formArg(r, k); v.trim(); return v; }
 
 static bool validPrefix(const String &p) {
   if (p.length() < 1 || p.length() > 40 || p[0] == '/' || p[p.length() - 1] == '/') return false;
@@ -56,109 +217,157 @@ static bool validPrefix(const String &p) {
 }
 
 static void addRoutes() {
-  webui::server().on("/", HTTP_GET, [](AsyncWebServerRequest *r) { webui::sendPage(r, STATUS_PAGE); });
-  webui::server().on("/settings", HTTP_GET, [](AsyncWebServerRequest *r) { webui::sendPage(r, SETTINGS_PAGE); });
+  AsyncWebServer &sv = *s_srv;
+  sv.on("/", HTTP_GET, [](AsyncWebServerRequest *r) { sendPage(r); });
 
-  // Start / stop / speed, as an MQTT command would. Also sent to the broker (retained) so what it
-  // holds is what the fan is doing.
-  webui::server().on("/api/fan/cmd", HTTP_POST, [](AsyncWebServerRequest *r) {
-    if (r->hasParam("speed", true)) {
-      const int sp = webui::formArg(r, "speed").toInt();
-      if (sp < 0 || sp > 100) { r->send(400, "text/plain", "Speed: 0 to 100 %."); return; }
-      fan::cmdSpeed(sp);
-      char b[8]; itoa(sp, b, 10);
-      mqtt::pub("cmd/speed", b);
-    }
-    if (r->hasParam("run", true)) {
-      const int run = webui::formArg(r, "run").toInt() ? 1 : 0;
-      fan::cmdRun(run);
-      mqtt::pub("cmd/run", run ? "1" : "0");
-    }
-    webui::sendJson(r, fanJson());
+  sv.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (auth::adminSet()) { webui::redirect(r, "/"); return; }
+    if (webui::formArg(r, "pw") != webui::formArg(r, "pw2")) { note("The two passwords differ.", true); webui::redirect(r, "/"); return; }
+    AsyncWebServerResponse *res = r->beginResponse(302, "text/plain", "");
+    res->addHeader("Location", "/");
+    const String e = auth::setupAdmin(webui::formArg(r, "pw"), res);
+    if (e.length()) { delete res; note(e, true); webui::redirect(r, "/"); return; }
+    r->send(res);
+  });
+  sv.on("/login", HTTP_POST, [](AsyncWebServerRequest *r) {
+    auth::Role role = auth::Role::None;
+    AsyncWebServerResponse *res = r->beginResponse(302, "text/plain", "");
+    res->addHeader("Location", "/");
+    const String e = auth::login("", webui::formArg(r, "pw"), res, role);
+    if (e.length()) { delete res; note(e, true); webui::redirect(r, "/"); return; }
+    r->send(res);
+  });
+  sv.on("/logout", HTTP_POST, [](AsyncWebServerRequest *r) {
+    AsyncWebServerResponse *res = r->beginResponse(302, "text/plain", "");
+    res->addHeader("Location", "/");
+    auth::logout(r, res);
+    r->send(res);
   });
 
-  webui::server().on("/api/fan/config", HTTP_POST, [](AsyncWebServerRequest *r) {
-    bool restart = false, reconnect = false, fanChanged = false;
-    settings::Settings n = S;   // changes are checked together, then kept
-
-    if (r->hasParam("host", true)) {
-      n.id = webui::formArg(r, "id"); n.id.trim();
-      n.host = webui::formArg(r, "host"); n.host.trim();
-      n.user = webui::formArg(r, "user"); n.user.trim();
-      n.prefix = webui::formArg(r, "prefix"); n.prefix.trim();
-      const int port = webui::formArg(r, "port").toInt();
-      const String pw = webui::formArg(r, "pw");
-      if (!settings::validId(n.id)) { r->send(400, "text/plain", "Client ID: 1 to 23 letters, numbers, - or _."); return; }
-      if (n.host.length() < 1 || n.host.length() > 64 || n.host.indexOf(' ') >= 0) { r->send(400, "text/plain", "Enter the broker's address."); return; }
-      if (port < 1 || port > 65535) { r->send(400, "text/plain", "Port: 1 to 65535."); return; }
-      if (n.user.length() > 32 || pw.length() > 48) { r->send(400, "text/plain", "User up to 32 and password up to 48 characters."); return; }
-      if (!validPrefix(n.prefix)) { r->send(400, "text/plain", "Topic prefix: letters, numbers, - _ and /, like farm/fans."); return; }
-      n.port = port;
-      if (pw.length()) n.pw = pw;
-      if (!n.user.length()) n.pw = "";
-      if (r->hasParam("hostid", true)) n.hostFromId = webui::formArg(r, "hostid") == "1";   // older backups don't say
-      reconnect = true;
+  // Everything below needs the admin.
+  sv.on("/name", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!admin(r)) { webui::redirect(r, "/"); return; }
+    String n = arg(r, "name");
+    if (n == settings::deviceId()) n = "";
+    if (!settings::setName(n)) note("Name: letters, numbers, - and _ (up to 23).", true);
+    else { note(n.length() ? "Name saved: topics " + S.prefix + "/" + n + "/..." : String("Name cleared: the device ID is used.")); mqtt::nameChanged(); }
+    webui::redirect(r, "/");
+  });
+  sv.on("/wifi", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!admin(r)) { webui::redirect(r, "/"); return; }
+    if (webui::formArg(r, "builtin") == "1") { net::requestForget(); note("Back to the built-in network: joining \"" FAN_WIFI_SSID "\"."); }
+    else {
+      const String ssid = arg(r, "ssid"), pass = webui::formArg(r, "pass");
+      if (ssid.length() < 1 || ssid.length() > 32 || pass.length() > 64) note("Network name up to 32 and password up to 64 characters.", true);
+      else { net::requestConnect(ssid, pass); note("Saved. Joining \"" + ssid + "\"..."); }
     }
-    if (r->hasParam("pwmmax", true)) {
-      const int type = webui::formArg(r, "pwmtype").toInt();
-      const int pmax = webui::formArg(r, "pwmmax").toInt();
-      const int dly = webui::formArg(r, "ondelay").toInt();
-      const int after = webui::formArg(r, "after").toInt();
-      if (type < 0 || type > 1) { r->send(400, "text/plain", "Pick the speed output."); return; }
-      if (pmax < 0 || pmax > 1023) { r->send(400, "text/plain", "Output at 100 %: 0 to 1023."); return; }
-      if (dly < 5 || dly > 120) { r->send(400, "text/plain", "Start delay: 5 to 120 seconds."); return; }
-      if (after < 10 || after > 3600) { r->send(400, "text/plain", "Wait: 10 to 3600 seconds."); return; }
-      n.pwmType = type; n.pwmMax = pmax; n.onDelay = dly; n.resumeAfter = after;
-      n.resume = webui::formArg(r, "resume") == "1";
-      fanChanged = true;
-    }
-    if (r->hasParam("rpin", true)) {
-      const int rp = webui::formArg(r, "rpin").toInt(), pp = webui::formArg(r, "ppin").toInt();
-      if (!settings::validPin(rp) || !settings::validPin(pp)) { r->send(400, "text/plain", "Pick pins from the lists."); return; }
-      if (rp == pp) { r->send(400, "text/plain", "The relay and the speed output need different pins."); return; }
-      n.relayPin = rp; n.pwmPin = pp;
-      n.relayHigh = webui::formArg(r, "rhigh") == "1";
-      n.pwmHigh = webui::formArg(r, "phigh") == "1";
-      restart = rp != S.relayPin || pp != S.pwmPin || n.relayHigh != S.relayHigh || n.pwmHigh != S.pwmHigh;
-    }
-    S = n;
-    settings::save();
-    syncHostname();
-    if (fanChanged) fan::settingsChanged();
-    if (reconnect) mqtt::reconnect();
-    webui::sendJson(r, fanJson());
-    if (restart) { restarts::because("Pins changed"); ota::scheduleRestart(800); }
+    webui::redirect(r, "/");
+  });
+  sv.on("/broker", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!admin(r)) { webui::redirect(r, "/"); return; }
+    if (webui::formArg(r, "builtin") == "1") { settings::brokerDefaults(); mqtt::reconnect(); note("Back to the built-in broker."); webui::redirect(r, "/"); return; }
+    const String host = arg(r, "host"), user = arg(r, "user"), prefix = arg(r, "prefix"), pw = webui::formArg(r, "pw");
+    const int port = arg(r, "port").toInt();
+    String e;
+    if (host.length() < 1 || host.length() > 64 || host.indexOf(' ') >= 0) e = "Enter the broker's address.";
+    else if (port < 1 || port > 65535) e = "Port: 1 to 65535.";
+    else if (user.length() > 32 || pw.length() > 48) e = "User up to 32 and password up to 48 characters.";
+    else if (!validPrefix(prefix)) e = "Topic prefix: letters, numbers, - _ and /, like farm/fans.";
+    if (e.length()) { note(e, true); webui::redirect(r, "/"); return; }
+    S.host = host; S.port = port; S.user = user; S.prefix = prefix;
+    if (pw.length()) S.pw = pw;
+    if (!S.user.length()) S.pw = "";
+    settings::saveBroker();
+    mqtt::reconnect();
+    note("Broker saved: connecting.");
+    webui::redirect(r, "/");
+  });
+  sv.on("/restart", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!admin(r)) { webui::redirect(r, "/"); return; }
+    note("Restarted.");
+    webui::redirect(r, "/");
+    restarts::because("Restart button");
+    ota::scheduleRestart(800);
+  });
+  // Firmware upload: the body comes in chunks via the upload callback; the request callback
+  // runs once at the end with the verdict.
+  sv.on("/update", HTTP_POST,
+    [](AsyncWebServerRequest *r) {
+      if (!s_upErr.length() && !s_upDone) s_upErr = "No firmware file received.";
+      if (s_upErr.length()) { note(s_upErr, true); webui::redirect(r, "/"); return; }
+      note("Firmware received. Restarting with it: open this page again in a moment.");
+      webui::redirect(r, "/");
+      restarts::because("Update");
+      ota::scheduleRestart();
+    },
+    [](AsyncWebServerRequest *r, const String &filename, size_t index, uint8_t *data, size_t len, bool final) {
+      if (index == 0) {
+        s_upDone = false;
+        s_upErr = admin(r) ? ota::uploadStart(filename, r->contentLength()) : String("Sign in first.");
+      }
+      if (s_upErr.length()) return;              // ignore the rest of a refused file
+      if (len) s_upErr = ota::uploadChunk(data, len, index);
+      if (s_upErr.isEmpty() && final) { s_upErr = ota::uploadFinish(); s_upDone = s_upErr.isEmpty(); }
+      if (s_upErr.length()) ota::uploadAbort();
+    });
+  // Setup hotspot: phones' "is there internet?" checks and typed addresses go to the page.
+  sv.onNotFound([](AsyncWebServerRequest *r) {
+    if (net::mode() == net::Mode::Hotspot) webui::redirect(r, "http://" + net::ip().toString() + "/");
+    else r->send(404, "text/plain", "Not found");
   });
 }
 
-void begin() { addRoutes(); }
+static void start(const char *why) {
+  if (s_srv) return;
+  s_srv = new AsyncWebServer(80);
+  s_srv->addMiddleware(&s_headers);
+  s_srv->addMiddleware([](AsyncWebServerRequest *, ArMiddlewareNext next) { s_lastVisit = millis() | 1; next(); });
+  addRoutes();
+  s_srv->begin();
+  char b[96]; snprintf(b, sizeof b, "page on (%s): http://%s.local/", why, settings::deviceId());
+  devlog::add("web", b);
+  mqtt::pubWebState(true);
+}
+
+static void stop(const char *why) {
+  if (!s_srv) return;
+  delete s_srv;                       // the routes too: their memory is back
+  s_srv = nullptr;
+  char b[64]; snprintf(b, sizeof b, "page off (%s)", why);
+  devlog::add("web", b);
+  mqtt::pubWebState(false);
+}
+
+void remote(bool want) {
+  if (want) { s_remoteUntil = millis() + IDLE_OFF_MS; return; }   // loop() starts it
+  s_remoteUntil = 0; s_lastVisit = 0; s_startOver = true;
+}
+
+void begin() {
+  for (const char *h : { "Host", "Cookie", "Content-Type", "Content-Length" }) s_headers.keep(h);
+}
+
+void loop() {
+  static uint32_t at = 0;
+  const uint32_t now = millis();
+  if (now - at < 500) return;
+  at = now;
+  if (now >= START_MS) s_startOver = true;
+  const char *why = nullptr;
+  if (!auth::adminSet() || !mqtt::everConnected()) why = "set-up not finished";
+  else if (net::mode() == net::Mode::Hotspot) why = "setup hotspot open";
+  else if (WiFi.status() == WL_CONNECTED && mqtt::downFor() >= MQTT_LOST_MS) why = "broker gone 2 min";
+  else if (s_remoteUntil && (int32_t)(s_remoteUntil - now) > 0) why = "asked over MQTT";
+  else if (!s_startOver) why = "start-up";
+  else if (s_lastVisit && now - s_lastVisit < IDLE_OFF_MS) why = "visited";
+  if (why && !s_srv) start(why);
+  else if (!why && s_srv) stop(s_lastVisit ? "no visits for 30 min" : "not needed");
+}
 
 }  // namespace web
 
-namespace webui {
-
-// /api/status gets the fan's part (the Status and Settings pages use it).
-void appStatus(String &j) { j += ",\"fan\":" + web::fanJson(); }
-
-// The Network page shows the name without its Save button while it follows the client ID.
-String appHostnameFixed() {
-  using settings::S;
-  if (!S.hostFromId || !settings::idHostname(S.id).length()) return String();
-  return "This name follows the MQTT client ID. To set your own, untick \"Use the client ID as the network name\" on the Settings page.";
+// The setup hotspot's WPA2 password: secrets.h, else "fanctl-" and the device's 4 characters
+// (hotspot FanCtl-3B02: fanctl-3b02).
+String webui::appHotspotPassword() {
+  return strlen(FAN_HOTSPOT_PASS) ? String(FAN_HOTSPOT_PASS) : String("fanctl-") + settings::mac4();
 }
-
-// The fan's part of the backup (the broker password only with the passwords ticked).
-void appBackup(String &j, bool secrets) {
-  using settings::S;
-  j += ",\"fan\":{\"id\":\"" + net::jsonEscape(S.id) + "\",\"host\":\"" + net::jsonEscape(S.host) + "\",\"port\":" + String(S.port);
-  j += ",\"user\":\"" + net::jsonEscape(S.user) + "\",\"prefix\":\"" + net::jsonEscape(S.prefix) + "\"";
-  j += ",\"hostid\":" + String(S.hostFromId ? "true" : "false");
-  j += ",\"pwmtype\":" + String(S.pwmType) + ",\"pwmmax\":" + String(S.pwmMax) + ",\"ondelay\":" + String(S.onDelay);
-  j += ",\"resume\":" + String(S.resume ? "true" : "false") + ",\"after\":" + String(S.resumeAfter);
-  j += ",\"rpin\":" + String(S.relayPin) + ",\"rhigh\":" + String(S.relayHigh ? "true" : "false");
-  j += ",\"ppin\":" + String(S.pwmPin) + ",\"phigh\":" + String(S.pwmHigh ? "true" : "false");
-  if (secrets) j += ",\"pw\":\"" + net::jsonEscape(S.pw) + "\"";
-  j += "}";
-}
-
-}  // namespace webui

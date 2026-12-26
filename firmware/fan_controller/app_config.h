@@ -9,21 +9,19 @@
 #define APP_FW_MARKER       "MQTTFANCTL-FW"        // must be in every firmware image
 #define APP_COOKIE          "fanctl"               // sign-in cookie name
 
-// ---- the shared web UI (src/webui, esp-webui-core): see its webui_config.h ----
-#define WEBUI_TABS "[['/','Status','Status'],['/settings','Settings','Settings'],['/network','Network','Net'],['/update','Update','Update']]"
-#define WEBUI_APP_NAMESPACES "fan", "fanst"
-#define WEBUI_HOSTNAME_MAC 1         // many of these on one network: fan-controller-3b02.local (until the client ID names it)
-#define WEBUI_HOMESCREEN 0           // only the admin opens these pages: no home-screen icon
-#define WEBUI_BACKUP_WHAT "One file with the MQTT connection, the fan settings and the pins."
+// Built-in Wi-Fi and broker: secrets.h (not committed; copy secrets.example.h), else the example.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#include "secrets.example.h"
+#endif
 
-// Restore: the fan's part of a backup file (web.cpp appBackup writes it).
-// (Plain string pieces, not a multi-line raw string: the ESP8266 build's include scan can't read those.)
-#define WEBUI_RESTORE_APP_JS \
-  "const f=b.fan;" \
-  "if(!f) throw 'That file isn\\'t a backup from this kind of device.';" \
-  "let r=await post('/api/fan/config',Object.assign({id:f.id,host:f.host,port:f.port,user:f.user,prefix:f.prefix},f.pw!==undefined?{pw:f.pw}:{},f.hostid!==undefined?{hostid:f.hostid?'1':'0'}:{}));" \
-  "if(!r.ok) throw r.text;" \
-  "r=await post('/api/fan/config',{pwmtype:f.pwmtype,pwmmax:f.pwmmax,ondelay:f.ondelay,resume:f.resume?'1':'0',after:f.after});" \
-  "if(!r.ok) throw r.text;" \
-  "r=await post('/api/fan/config',{rpin:f.rpin,rhigh:f.rhigh?'1':'0',ppin:f.ppin,phigh:f.phigh?'1':'0'});" \
-  "if(!r.ok) throw r.text;"
+// ---- the shared core (src/webui, esp-webui-core): network, updates, sign-in, log ----
+// This firmware has its own plain page (web.cpp); the core's pages and routes aren't used.
+#define WEBUI_TABS "[['/','Status','Status']]"
+#define WEBUI_APP_NAMESPACES "fan", "fanst"
+#define WEBUI_HOMESCREEN 0
+#define WEBUI_LOG_LINES 16                         // the plain page shows them all
+#define WEBUI_DEFAULT_SSID FAN_WIFI_SSID           // used until the page saves another network
+#define WEBUI_DEFAULT_PASS FAN_WIFI_PASS
+#define WEBUI_HOTSPOT_AFTER_MS (5UL * 60 * 1000)   // a router restart opens no hotspots

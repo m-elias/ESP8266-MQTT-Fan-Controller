@@ -1,17 +1,22 @@
 // MQTT fan controller for an ESP8266: a relay and a speed output for an inverter, driven over MQTT
-// (farm/fans/<id>/cmd/...), with the shared web UI (esp-webui-core, src/webui) for set-up, Wi-Fi,
-// settings and firmware updates.
+// (farm/fans/<name>/cmd/...). Wi-Fi and the broker are built in (secrets.h); the unit's name comes
+// over MQTT; one plain web page (web.cpp) for updates and overrides. The network, sign-in, updates
+// and log come from the shared core (esp-webui-core, src/webui), without its pages.
 //
 // The rule that matters: the outputs are set safe (off) once, at power-on, and after that only a
-// command changes them. Losing Wi-Fi or the broker never stops, starts or restarts the fan.
+// command changes them. Losing Wi-Fi or the broker never stops, starts or restarts the fan, and a
+// firmware restart (an update, a crash, the board's own recovery restarts) doesn't either: the fan
+// carries on with what it was doing (fan.cpp, RTC memory).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app_config.h"
 #include "board.h"
 #include "src/webui/webui.h"
+#include "src/webui/net.h"
 #include "settings.h"
 #include "fan.h"
 #include "mqtt.h"
 #include "web.h"
+#include "health.h"
 
 #ifndef FW_VERSION
 #define FW_VERSION "dev"
@@ -22,19 +27,22 @@ static uint32_t powerAt = 0;
 void setup() {
   Serial.begin(115200);
   settings::begin();
-  fan::begin();                        // outputs off, before anything else can take time
-  Serial.printf("\r\n" APP_BANNER " " FW_VERSION "  |  " BOARD_NAME "  |  id %s\r\n", settings::S.id.c_str());
-  web::syncHostname();                 // the network joins with the client ID's name from the start
-  webui::begin();
+  fan::begin();                        // outputs first: off, or carrying on after a restart
+  Serial.printf("\r\n" APP_BANNER " " FW_VERSION "  |  " BOARD_NAME "  |  id %s, name %s\r\n",
+                settings::deviceId(), settings::topicName());
+  net::setHostname(settings::deviceId());   // fan-3b02.local, from the start
+  webui::begin();                      // restart record, updates, sign-in, network (not its pages)
   web::begin();
-  webui::start();
   mqtt::begin();
+  health::begin();
 }
 
 void loop() {
   webui::loop();
   mqtt::loop();
   fan::loop();
+  web::loop();
+  health::loop();
   if (millis() - powerAt >= 2000) { powerAt = millis(); mqtt::setPowerReading(analogRead(A0)); }
   delay(2);
 }
