@@ -88,7 +88,15 @@ static const char STYLE[] PROGMEM =
   "border:1px solid #cfd4da;border-radius:6px}button{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:#2f6fb2;"
   "color:#fff;margin:2px 4px 2px 0}button.alt{background:#6b7280}button.bad{background:#b83b3b}"
   "pre{white-space:pre-wrap;font-size:12px;margin:0}.note{padding:8px 12px;border-radius:6px;background:#dff3e4}"
+  ".show{display:block;margin:-4px 0 8px;color:#6b7280;font-size:14px}.show input{width:auto;margin:0}"
   ".note.bad{background:#fbe0e0}.hint{color:#6b7280;font-size:13px;margin:0 0 6px}form{margin:0}";
+
+// Ends every page: a "Show password" tick under each password field (what is typed; a saved
+// password is never sent to the page).
+static const char PAGE_END[] PROGMEM =
+  "<script>document.querySelectorAll('input[type=password]').forEach(function(i){var l=document.createElement('label'),"
+  "c=document.createElement('input');c.type='checkbox';l.className='show';c.onchange=function(){i.type=c.checked?'text':'password'};"
+  "l.appendChild(c);l.appendChild(document.createTextNode(' Show password'));i.parentNode.insertBefore(l,i.nextSibling)})</script></body></html>";
 
 // The page, sent in pieces as the connection takes them (no big String held).
 static bool piece(int i, String &o, bool setup, bool signedIn) {
@@ -110,14 +118,16 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
         o = F("<section><h2>Set the admin password</h2><form method=post action=/setup>"
               "<input type=password name=pw minlength=8 required autocomplete=new-password placeholder='8 characters or more'>"
               "<input type=password name=pw2 required autocomplete=new-password placeholder='The same again'>"
-              "<button>Save</button></form></section></body></html>");
+              "<button>Save</button></form></section>");
+        o += FPSTR(PAGE_END);
         return true;
       }
       if (!signedIn) {
         o = F("<section><h2>Sign in</h2><form method=post action=/login>"
               "<input type=password name=pw required autocomplete=current-password placeholder='Admin password'>"
               "<button>Sign in</button></form><p class=hint>Forgot it? Hold the board's FLASH button for 10 seconds.</p>"
-              "</section></body></html>");
+              "</section>");
+        o += FPSTR(PAGE_END);
         return true;
       }
       {
@@ -228,7 +238,8 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
             "<form method=post action=/logout style='display:inline'><button class=alt>Sign out</button></form>"
             "<p class=hint>This page turns itself off after 30 minutes without a visit. It comes back for 10 minutes after "
             "a start-up, while the hotspot is open, when the broker has been gone 2 minutes, or with \"1\" on ");
-      o += esc(S.prefix) + "/" + esc(settings::topicName()) + F("/cmd/webui.</p></section></body></html>");
+      o += esc(S.prefix) + "/" + esc(settings::topicName()) + F("/cmd/webui.</p></section>");
+      o += FPSTR(PAGE_END);
       return true;
   }
   return false;
