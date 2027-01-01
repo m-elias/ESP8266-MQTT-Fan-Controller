@@ -1,6 +1,6 @@
 // MQTT: the same topics as the old sketch, under the unit's name: <prefix>/<name>/cmd/..., state/...,
 // msg/...; the name comes from <prefix>/dev/<3b02>/name (retained), until then the device ID.
-// Fan settings: <prefix>/<name>/config/<key> (retained); the web page on/off: <prefix>/<name>/webui.
+// Fan settings: <prefix>/<name>/config/<key> (retained); the web page on/off: <prefix>/<name>/cmd/webui.
 // Connecting is non-blocking beyond one short socket timeout; while the broker or Wi-Fi is
 // down the fan simply keeps what it was last told.
 // SPDX-License-Identifier: GPL-3.0-or-later

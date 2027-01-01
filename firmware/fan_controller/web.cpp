@@ -154,9 +154,24 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
       return true;
     }
     case 4:
-      o = F("<section><h2>Firmware update</h2><form method=post action=/update enctype=multipart/form-data>"
+      o = F("<section><h2>Firmware update</h2><form id=fw method=post action=/update enctype=multipart/form-data>"
             "<input type=file name=fw accept=.bin required><button>Install</button></form>"
+            "<p id=fwm class=note hidden></p>"
             "<p class=hint>The -ota.bin file. The controller restarts with it; the fan carries on.</p></section>"
+            // Progress while the file uploads (it's written to flash as it comes), then a wait for the
+            // restart; without scripts the form still posts as before.
+            "<script>(function(){var f=document.getElementById('fw'),m=document.getElementById('fwm'),"
+            "d=sessionStorage.getItem('fwdone');function s(t,bad){m.hidden=false;m.className=bad?'note bad':'note';m.textContent=t}"
+            "if(d){sessionStorage.removeItem('fwdone');s('Update done: now running '+d+'.')}"
+            "f.onsubmit=function(e){e.preventDefault();var b=f.querySelector('button'),x=new XMLHttpRequest();b.disabled=true;"
+            "s('Uploading: 0 %');x.upload.onprogress=function(e){if(e.lengthComputable)s('Uploading and writing: '+Math.floor(e.loaded*100/e.total)+' %')};"
+            "x.onload=function(){if(x.status!=200){s(x.responseText||'The update failed.',1);b.disabled=false;return}"
+            "s('Installed. Restarting with it: this page reloads when the controller is back.');var t=Date.now();"
+            "setTimeout(function p(){var y=new XMLHttpRequest();y.open('GET','/up?'+Date.now());y.timeout=3000;"
+            "y.onload=function(){if(y.status==200){sessionStorage.setItem('fwdone',y.responseText);location.replace('/')}else setTimeout(p,2000)};"
+            "y.onerror=y.ontimeout=function(){if(Date.now()-t>120000)s('No answer after 2 minutes: open this page again in a moment.',1);else setTimeout(p,2000)};"
+            "y.send()},5000)};x.onerror=function(){s('The upload stopped. Check the connection and try again.',1);b.disabled=false};"
+            "x.open('POST','/update?js=1');x.send(new FormData(f))}})()</script>"
             "<section><h2>Name</h2><form method=post action=/name>"
             "<input name=name maxlength=23 pattern='[A-Za-z0-9_\\-]*' value='");
       o += esc(S.name);
@@ -219,6 +234,8 @@ static bool validPrefix(const String &p) {
 static void addRoutes() {
   AsyncWebServer &sv = *s_srv;
   sv.on("/", HTTP_GET, [](AsyncWebServerRequest *r) { sendPage(r); });
+  // The update script asks this until the controller answers again after its restart.
+  sv.on("/up", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", FW_VERSION); });
 
   sv.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
     if (auth::adminSet()) { webui::redirect(r, "/"); return; }
@@ -294,9 +311,14 @@ static void addRoutes() {
   sv.on("/update", HTTP_POST,
     [](AsyncWebServerRequest *r) {
       if (!s_upErr.length() && !s_upDone) s_upErr = "No firmware file received.";
-      if (s_upErr.length()) { note(s_upErr, true); webui::redirect(r, "/"); return; }
-      note("Firmware received. Restarting with it: open this page again in a moment.");
-      webui::redirect(r, "/");
+      const bool js = r->hasParam("js");           // the page's script: a plain answer, no redirect
+      if (s_upErr.length()) {
+        if (js) r->send(400, "text/plain", s_upErr);
+        else { note(s_upErr, true); webui::redirect(r, "/"); }
+        return;
+      }
+      if (js) r->send(200, "text/plain", "ok");
+      else { note("Firmware received. Restarting with it: open this page again in a moment."); webui::redirect(r, "/"); }
       restarts::because("Update");
       ota::scheduleRestart();
     },
