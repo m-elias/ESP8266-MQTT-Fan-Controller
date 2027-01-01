@@ -73,8 +73,7 @@ void begin() {
   S.pwmType   = p.getUChar("pwmtype", 0) ? 1 : 0;
   S.pwmMax    = constrain((int)p.getUShort("pwmmax", 300), 0, 1023);
   S.onDelay   = constrain((int)p.getUChar("ondelay", 60), 5, 120);
-  S.resume    = p.getBool("resume", false);
-  S.resumeAfter = constrain((int)p.getUShort("after", 120), 10, 3600);
+  S.resume    = p.getBool("resume", true);
   S.relayPin  = p.getUChar("rpin", FAN_DEFAULT_RELAY_PIN);
   S.relayHigh = p.getBool("rhigh", FAN_DEFAULT_RELAY_HIGH);
   S.pwmPin    = p.getUChar("ppin", FAN_DEFAULT_PWM_PIN);
@@ -104,7 +103,6 @@ void save() {
   p.putUShort("pwmmax", S.pwmMax);
   p.putUChar("ondelay", S.onDelay);
   p.putBool("resume", S.resume);
-  p.putUShort("after", S.resumeAfter);
   p.putUChar("rpin", S.relayPin);
   p.putBool("rhigh", S.relayHigh);
   p.putUChar("ppin", S.pwmPin);

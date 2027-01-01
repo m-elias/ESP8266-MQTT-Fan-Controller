@@ -52,12 +52,6 @@ int main() {
   CHECK(runState(true, true) == 1);
   CHECK(runState(false, true) == 2);
 
-  // resume only when enabled, never after the broker has been reached, and not before the wait is over
-  CHECK(!resumeDue(false, false, 999999, 120));
-  CHECK(!resumeDue(true, true, 999999, 120));
-  CHECK(!resumeDue(true, false, 119999, 120));
-  CHECK(resumeDue(true, false, 120000, 120));
-
   // payload as the old sketch read it
   CHECK(payloadNumber((const unsigned char *)"75", 2) == 75);
   CHECK(payloadNumber((const unsigned char *)"75%", 3) == 75);

@@ -148,8 +148,8 @@ void pubConfig() {
   char j[200], div[12];
   dtostrf(S.kwDiv, 1, 2, div);
   snprintf(j, sizeof j, "{\"rpin\":%u,\"rhigh\":%u,\"ppin\":%u,\"phigh\":%u,\"pwmtype\":%u,\"pwmmax\":%u,"
-                        "\"ondelay\":%u,\"resume\":%u,\"after\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
-           S.relayPin, S.relayHigh, S.pwmPin, S.pwmHigh, S.pwmType, S.pwmMax, S.onDelay, S.resume, S.resumeAfter, S.kwZero, div, S.ha);
+                        "\"ondelay\":%u,\"resume\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
+           S.relayPin, S.relayHigh, S.pwmPin, S.pwmHigh, S.pwmType, S.pwmMax, S.onDelay, S.resume, S.kwZero, div, S.ha);
   client.publish(topic("state/config"), j, true);
 }
 
@@ -217,11 +217,7 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
   if (!strcmp(key, "pwmtype"))      { fan::cmdPwmType(on ? 1 : 0); pubConfig(); return; }
   if (!strcmp(key, "pwmmax"))       { fan::cmdPwmMax(v); pubConfig(); return; }
   if (!strcmp(key, "resume"))       { if (S.resume != on) { S.resume = on; settings::save(); } pubConfig(); return; }
-  if (!strcmp(key, "after")) {
-    if (v < 10 || v > 3600) { logf("config/after refused: 10 to 3600 s"); return; }
-    if (S.resumeAfter != v) { S.resumeAfter = v; settings::save(); }
-    pubConfig(); return;
-  }
+  if (!strcmp(key, "after"))        return;              // no longer a setting: a kept one from before
   if (!strcmp(key, "ha"))           { if (S.ha != on) { S.ha = on; settings::save(); } wantAnnounce = true; pubConfig(); return; }
   if (!strcmp(key, "kwzero"))       { if (v <= 1023 && S.kwZero != v) { S.kwZero = v; settings::save(); } pubConfig(); return; }
   if (!strcmp(key, "kwdiv")) {

@@ -3,20 +3,18 @@
 #include "src/webui/webui.h"      // memBlock()
 #include "src/webui/devlog.h"
 #include "src/webui/restarts.h"
-#include <ESP8266WiFi.h>
 
 namespace health {
 
 static const uint32_t LOW_BLOCK      = 4096;               // biggest free block below this...
 static const uint32_t LOW_FOR_MS     = 60UL * 1000;        // ...for a minute
-static const uint32_t NO_WIFI_MS     = 60UL * 60 * 1000;   // Wi-Fi gone an hour, nobody on the hotspot
-static const uint32_t SPACING_MS     = 60UL * 60 * 1000;   // after one of these restarts, an hour before another
+static const uint32_t SPACING_MS     = 60UL * 60 * 1000;   // after such a restart, an hour before another
 
 // "The last restart was one of these", in the RTC memory (words 68-70, after the fan's).
 struct Rtc { uint32_t magic, flag, check; };
 static const uint32_t RTC_WORD = 68, MAGIC = 0x48454C31;  // "HEL1"
 static bool s_spaced = false;     // the last restart was ours: wait an hour of uptime
-static uint32_t s_lowSince = 0, s_wifiSince = 0, s_heldNoted = 0;
+static uint32_t s_lowSince = 0, s_heldNoted = 0;
 
 void begin() {
   Rtc r;
@@ -60,13 +58,7 @@ void loop() {
     restartFor("Low memory", t);
     s_lowSince = now | 1;
   }
-
-  if (WiFi.status() == WL_CONNECTED) s_wifiSince = 0;
-  else if (!s_wifiSince) s_wifiSince = now | 1;
-  else if (now - s_wifiSince >= NO_WIFI_MS && WiFi.softAPgetStationNum() == 0) {
-    restartFor("No Wi-Fi 1 h", "no Wi-Fi for an hour and nobody on the hotspot");
-    s_wifiSince = now | 1;
-  }
+  // Losing Wi-Fi or the broker is no reason to restart: the network code keeps trying to rejoin.
 }
 
 }  // namespace health

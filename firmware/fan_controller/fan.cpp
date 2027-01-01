@@ -19,7 +19,7 @@ static bool lockActive = false;          // the relay may not switch on yet
 static uint32_t lockStart = 0, lockLen = 0;
 static int speedCmd = 0, pwmCmd = 0;
 static fanlogic::RecentMax recent;       // how fast the fan has been running lately
-static bool resumeDone = false;
+static bool resuming = false;            // about to start from the state saved before a power failure
 static bool lastDirty = false;
 static uint32_t lastDirtyAt = 0;
 static uint32_t ledAt = 0;
@@ -56,7 +56,7 @@ static void pubInt(const char *sub, int v) {
 
 static void pubRun() { char b[2] = {(char)('0' + fanlogic::runState(relayOn, commanded)), 0}; mqtt::pub("state/run", b); }
 
-static void markLast() { rtcSave(); if (S.resume) { lastDirty = true; lastDirtyAt = millis(); } }
+static void markLast() { rtcSave(); lastDirty = true; lastDirtyAt = millis(); }
 
 // PWM pin output for a value 0..1023
 static void writePwm(int v) {
@@ -113,6 +113,18 @@ void begin() {
     char b[80];
     snprintf(b, sizeof b, "carrying on after the restart: running at %d %%%s", speedCmd, keepRelay ? "" : " once the start delay is over");
     devlog::add("fan", b);
+  } else if (!was && S.resume) {           // after a power failure: as it was before, with or without MQTT
+    const settings::Last l = settings::loadLast();
+    if (l.run) {
+      commanded = resuming = true;
+      speedCmd = l.speed;
+      pwmCmd = fanlogic::speedToPwm(speedCmd, S.pwmMax);
+      writePwm(pwmCmd);
+      digitalWrite(FAN_CMD_LED_PIN, LOW);
+      char b[80];
+      snprintf(b, sizeof b, "was running before the power went: starting at %d %% in %lu s", speedCmd, (unsigned long)(lockLen / 1000));
+      devlog::add("fan", b);
+    }
   }
   rtcSave();
 }
@@ -131,6 +143,7 @@ State state() {
 bool commandedOn() { return commanded; }
 
 void cmdRun(int v) {
+  if (v == 0 || v == 1) resuming = false;  // a command, now or kept by the broker, counts for more
   if (v == 0) {
     if (relayOn) {                       // switching a running fan off: the delay before it may start again
       lockStart = millis();
@@ -200,19 +213,12 @@ void loop() {
   const uint32_t now = millis();
   noteSpeed();
   if (lockActive && now - lockStart >= lockLen) lockActive = false;
-  if (commanded && !relayOn && !lockActive) {
+  // Resuming just as the broker connects: first hear the command it kept (it may be a stop).
+  if (commanded && !relayOn && !lockActive && !(resuming && mqtt::catchingUp())) {
+    resuming = false;
     setRelayPin(true);
     rtcSave();
     pubRun();
-  }
-
-  // Optional: after a restart with no broker, carry on with the last state.
-  if (!resumeDone && (mqtt::everConnected() || !S.resume)) resumeDone = true;
-  if (!resumeDone && fanlogic::resumeDue(S.resume, mqtt::everConnected(), now, S.resumeAfter)) {
-    resumeDone = true;
-    const settings::Last l = settings::loadLast();
-    Serial.printf("\r\nNo MQTT after %u s: resuming the last state (%s, %u %%)", (unsigned)S.resumeAfter, l.run ? "run" : "stopped", l.speed);
-    if (l.run) { cmdSpeed(l.speed); cmdRun(1); }
   }
 
   if (lastDirty && now - lastDirtyAt > 5000) {   // keep flash writes few: once the commands have settled

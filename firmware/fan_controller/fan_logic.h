@@ -45,11 +45,6 @@ struct RecentMax {
 // 0 = stopped, 1 = running, 2 = told to run, waiting for the relay's delay.
 inline uint8_t runState(bool relayOn, bool commandedOn) { return relayOn ? 1 : (commandedOn ? 2 : 0); }
 
-// After a restart with no MQTT connection yet: is it time to carry on with the last state?
-inline bool resumeDue(bool enabled, bool everConnected, uint32_t uptimeMs, uint32_t afterSec) {
-  return enabled && !everConnected && uptimeMs >= afterSec * 1000UL;
-}
-
 // "12 34 56": digits only, as the old sketch read a payload ("75", "1", "75%" all mean what you'd think).
 inline int payloadNumber(const unsigned char *p, unsigned int len) {
   long v = 0;

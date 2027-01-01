@@ -104,8 +104,8 @@ void write(Print &o, const Info &i) {
   topic(o, i, "state_topic", "state/webui");
   o.print(F(",\"payload_on\":\"1\",\"payload_off\":\"0\",\"icon\":\"mdi:web\",\"entity_category\":\"config\",\"retain\":false}"));
 
-  // Only when the broker can't be reached after a power failure
-  entity(o, i, first, "resume", "switch", "Resume without MQTT");
+  // Off: after a power failure the fan stays off until the broker's command arrives
+  entity(o, i, first, "resume", "switch", "Resume after power failure");
   topic(o, i, "command_topic", "config/resume");
   topic(o, i, "state_topic", "state/config");
   o.print(F(",\"value_template\":\"{{ value_json.resume }}\",\"payload_on\":\"1\",\"payload_off\":\"0\",\"entity_category\":\"config\",\"retain\":true}"));

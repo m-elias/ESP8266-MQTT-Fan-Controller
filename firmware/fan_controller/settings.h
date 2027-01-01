@@ -15,8 +15,7 @@ struct Settings {
   uint8_t pwmType;      // 0 = frequency out, 1 = analog (duty) out
   uint16_t pwmMax;      // 0..1023: the PWM value at 100 % speed
   uint8_t onDelay;      // seconds: relay off -> on at full speed (5..120)
-  bool resume;          // after a restart, carry on with the last state if MQTT hasn't connected after resumeAfter s
-  uint16_t resumeAfter; // seconds (10..3600)
+  bool resume;          // after a power failure, carry on with the last state once the start delay is over
   uint8_t relayPin, pwmPin;
   bool relayHigh, pwmHigh;
   bool ha;              // announce this fan to Home Assistant
@@ -34,7 +33,7 @@ void begin();
 void save();         // the fan settings
 void saveBroker();   // the broker, as the page set it
 
-// The last state the fan was told (kept only while "resume" is on), for the resume option.
+// The last state the fan was told, for the resume option.
 struct Last { uint8_t run; uint8_t speed; };
 Last loadLast();
 void saveLast(uint8_t run, uint8_t speed);

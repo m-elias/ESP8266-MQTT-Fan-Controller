@@ -11,10 +11,11 @@ NodeMCU-style ESP8266 with 4 MB flash. The network, sign-in, firmware updates an
 Outputs are switched off once, at power-on. After that only a command changes them. Losing Wi-Fi or
 the broker never stops, starts or restarts the fan; the retry is non-blocking. A restart of the board
 itself (a firmware update, a crash, the recovery restarts below) doesn't stop it either: what the fan
-was doing is kept in RTC memory and the relay stays on through the restart. After a power failure the
-fan stays off until the broker sends its retained `cmd/run` and `cmd/speed` (and the relay waits the
-start delay); optional `config/resume` carries on with the last state if MQTT hasn't connected after
-`config/after` seconds.
+was doing is kept in RTC memory and the relay stays on through the restart. After a power failure a fan
+that was running starts again at its last speed once the start delay is over, with or without Wi-Fi and
+the broker. If the broker answers first, the command it kept (`cmd/run`, retained) decides, so a stop sent
+while the power was off holds; if it answers later, that stop is applied then. With `config/resume` = `0` the
+fan stays off until the broker's command arrives.
 
 The start delay counts from power-on, or from when a running fan is switched off: in full at full speed, less at lower
 speeds. It goes by the highest speed within the last start delay, so slowing a fan just before stopping it doesn't shorten it.
@@ -31,7 +32,7 @@ from then on (saved in flash; no restart). Two units given one name log a warnin
 `farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
 `.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
-Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,after,kwzero,kwdiv,ha,temptopic,humtopic}` (a pin change restarts).
+Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (a pin change restarts).
 `.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained; `allfans/cmd/webui` is passed on
 to each fan unretained too.
 
@@ -73,8 +74,8 @@ it's off and its memory free.
 ## Setup hotspot and recovery
 Wi-Fi gone for 5 minutes: hotspot `FanCtl-3B02` (WPA2, password `fanctl-3b02`, or `FAN_HOTSPOT_PASS`),
 802.11g, with the same page; it closes once the unit rejoins. The board restarts itself if its biggest
-free memory block stays under 4 KB for a minute, or Wi-Fi has been gone an hour with nobody on the
-hotspot; at most once an hour, each with its reason in the log and the restart record.
+free memory block stays under 4 KB for a minute (at most once an hour, with its reason in the log and the
+restart record). It never restarts for lost Wi-Fi or a lost broker: it keeps trying to rejoin.
 
 ## Build
 `scripts/build.sh [version]` (needs arduino-cli with the ESP8266 core 3.1.2 and the libraries in `scripts/libraries.txt`);
