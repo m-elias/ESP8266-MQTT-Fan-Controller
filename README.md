@@ -23,16 +23,17 @@ its name, retained, to `farm/fans/dev/3b02/name` (e.g. `barn-east`) and it uses 
 from then on (saved in flash; no restart). Two units given one name log a warning.
 
 ## MQTT topics
-`farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
+`farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
 Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,after}` (a pin change restarts).
-`.../webui`: `1` turns the web page on, `0` off.
+`.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained; `allfans/cmd/webui` is passed on
+to each fan unretained too.
 
 ## The web page
 One plain page at `http://fan-3b02.local/` (admin password): status, the log, firmware upload, and
 overrides for Wi-Fi, the broker and the name (each with a way back to the built-in one). The server
 runs until set-up is done, for 10 minutes after start-up, while the setup hotspot is open, when the
-broker has been gone 2 minutes, after `webui` = `1`, and for 30 minutes after each visit; otherwise
+broker has been gone 2 minutes, after `cmd/webui` = `1`, and for 30 minutes after each visit; otherwise
 it's off and its memory free.
 
 ## Setup hotspot and recovery

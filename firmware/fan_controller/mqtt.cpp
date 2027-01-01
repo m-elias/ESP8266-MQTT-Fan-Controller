@@ -210,13 +210,14 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   if (len == 0) return;
   const int v = fanlogic::payloadNumber(payload, len);
 
-  // allfans: copy the command to this fan's own topic (retained), which then applies it
+  // allfans: copy the command to this fan's own topic, which then applies it. Retained, except
+  // cmd/webui: a retained "1" would turn every fan's page on at each reconnect.
   const char *rest = after(t, "allfans");
   if (rest) {
     char dst[112], num[8];
     snprintf(dst, sizeof dst, "%s/%s/%s", S.prefix.c_str(), settings::topicName(), rest);
     itoa(v, num, 10);
-    client.publish(dst, num, true);
+    client.publish(dst, num, strcmp(rest, "cmd/webui") != 0);
     Serial.printf("\r\nMqtt out [%s] >%s<", dst, num);
     return;
   }
@@ -224,7 +225,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   rest = after(t, settings::topicName());
   if (!rest) return;
   if (!strncmp(rest, "config/", 7))      onConfig(rest + 7, payload, len);
-  else if (!strcmp(rest, "webui"))       web::remote(payload[0] == '1' || (len > 1 && payload[0] == 'o' && payload[1] == 'n'));
+  else if (!strcmp(rest, "cmd/webui"))   web::remote(payload[0] == '1' || (len > 1 && payload[0] == 'o' && payload[1] == 'n'));
   else if (!strcmp(rest, "owner")) {
     if ((len != 4 || memcmp(payload, settings::mac4(), 4)) && (!ownerNoted || millis() - ownerNoted > 600000)) {
       ownerNoted = millis() | 1;
@@ -258,7 +259,6 @@ static void connectNow() {
     client.subscribe(devTopic("name"), 1);
     client.subscribe(topic("cmd/#"), 1);
     client.subscribe(topic("config/#"), 1);
-    client.subscribe(topic("webui"), 1);
     if (S.name.length()) client.subscribe(topic("owner"), 1);
     char sub[80];
     snprintf(sub, sizeof sub, "%s/allfans/cmd/#", S.prefix.c_str());

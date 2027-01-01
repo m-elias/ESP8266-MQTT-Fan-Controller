@@ -8,7 +8,7 @@
 //  - for the first 10 minutes after start-up,
 //  - while the setup hotspot is open,
 //  - while Wi-Fi works but the broker has been gone for 2 minutes,
-//  - after <prefix>/<name>/webui gets "1" ("0" turns it off),
+//  - after <prefix>/<name>/cmd/webui gets "1" ("0" turns it off),
 //  - and for 30 minutes after each visit.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "web.h"
@@ -194,7 +194,7 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
             "<form method=post action=/logout style='display:inline'><button class=alt>Sign out</button></form>"
             "<p class=hint>This page turns itself off after 30 minutes without a visit. It comes back for 10 minutes after "
             "a start-up, while the hotspot is open, when the broker has been gone 2 minutes, or with \"1\" on ");
-      o += esc(S.prefix) + "/" + esc(settings::topicName()) + F("/webui.</p></section></body></html>");
+      o += esc(S.prefix) + "/" + esc(settings::topicName()) + F("/cmd/webui.</p></section></body></html>");
       return true;
   }
   return false;
