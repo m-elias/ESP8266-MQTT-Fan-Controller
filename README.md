@@ -4,7 +4,8 @@ Controls a grain-bin aeration fan (a relay plus a speed output for an inverter) 
 NodeMCU-style ESP8266 with 4 MB flash. The network, sign-in, firmware updates and log come from the shared
 [esp-webui-core](https://github.com/m-elias/esp-webui-core) (`esp8266` branch, in `firmware/fan_controller/src/webui`), without its pages.
 
-**Status: compiles in CI; not yet run on a device.**
+**Status: in test on one bench board (test-11 ran 5 days without a restart). Home Assistant and the automatic modes
+(test-14) not yet run on a device.**
 
 ## The rule that matters
 Outputs are switched off once, at power-on. After that only a command changes them. Losing Wi-Fi or
@@ -24,10 +25,39 @@ from then on (saved in flash; no restart). Two units given one name log a warnin
 
 ## MQTT topics
 `farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
-`.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
-Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,after}` (a pin change restarts).
+`.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
+`.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
+Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,after,kwzero,kwdiv,ha,temptopic,humtopic}` (a pin change restarts).
 `.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained; `allfans/cmd/webui` is passed on
 to each fan unretained too.
+
+## Automatic modes (`cmd2/mode`)
+0 manual, 1 warming (run while it's warmer outside than the trigger), 2 cooling (run while it's colder), 3 drying (sets
+the speed only). The fan decides, from the outdoor readings on two MQTT topics (`config/temptopic` and `config/humtopic`; by default
+`weather/ecowitt900/tempOutC` and `weather/ecowitt900/humidityOut`). With no
+reading for 30 minutes, or no broker, it keeps doing what it was. Starting, stopping or setting the speed by hand
+against the mode puts it on manual, so a stop stays a stop.
+
+## Home Assistant
+Each fan announces itself (MQTT discovery), so it appears there by itself about 5 seconds after it connects, and an "All
+fans" device with it. Home Assistant must use the same broker. It knows a unit by the end of its MAC: "Name in topics" on
+the device's page gives it its name (the same retained `dev/<3b02>/name`) and it stays the same device. A replacement
+board is a new device there; give it the old one's name and it takes over its topics. The pins are there too, disabled until
+switched on. `config/ha` = `0` takes the fan out of Home Assistant.
+
+## Moving a fan over from the old sketch
+Turn off that fan's Node-RED automation first (its `cmd2/#` and `state/run` inputs), or both will control it.
+Settings Node-RED had for each fan:
+
+| ID | Speed output | Output at 100 % | Start delay | Power reading off / per kW |
+|---|---|---|---|---|
+| 11kFan | Frequency | 600 | 90 s | not calibrated |
+| 6500Fan | Analog | 1023 | 70 s | 0 / 193.68 |
+| e4kFan | Frequency | 600 | 60 s | 12 / 200 |
+| 57-3Fan | Analog | 1023 | 60 s | 15 / 89.92 |
+| CnlaFan | Analog | 1023 | 30 s | 10 / 242.42 |
+| 42kFan | Analog | 1023 | 70 s | 10 / 193.68 (rough) |
+| 5700SmallFans, 57-2Fan, 57-7Fan | none | - | 5 s | - |
 
 ## The web page
 One plain page at `http://fan-3b02.local/` (admin password): status, the log, firmware upload, and

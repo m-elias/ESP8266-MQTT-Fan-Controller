@@ -14,6 +14,8 @@ void loop();
 bool connected();
 bool everConnected();                        // has the broker been reached since this start?
 uint32_t downFor();                          // ms without the broker (0 while connected)
+bool catchingUp();                           // just connected: the broker is still sending what it kept
+float kw();                                  // power in kW (settings::S.kwDiv > 0)
 void pubWebState(bool on);                   // state/webui
 void reconnect();                            // settings changed: drop the link and connect again
 void nameChanged();                          // the page set the name: publish it (retained), then reconnect

@@ -16,6 +16,7 @@ struct State {
 void begin();        // pins, outputs safe (off), or as before a firmware restart (RTC). Only at boot.
 void loop();         // the delay timer, resume option, LEDs
 State state();
+bool commandedOn();  // told to run (running, or waiting for the delay)
 
 // Commands. value as the old sketch read it (see fanlogic::payloadNumber).
 void cmdRun(int v);          // 0 stop, 1 run, anything else: report the state

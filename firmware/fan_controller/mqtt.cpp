@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mqtt.h"
+#include "app_config.h"
+#include "automode.h"
+#include "board.h"
 #include "fan.h"
 #include "fan_logic.h"
+#include "ha_discovery.h"
 #include "settings.h"
 #include "web.h"
 #include "src/webui/devlog.h"
@@ -31,6 +35,9 @@ static uint32_t downSince = 0;          // not connected since (0 = connected)
 static int lastRc = 0;
 static bool up = false;                 // connected, as of the last loop() (safe to read from anywhere)
 static volatile bool wantReconnect = false;
+static bool wantAnnounce = false;       // tell Home Assistant what this fan is
+static uint32_t connectedAt = 0;
+static const uint32_t CATCH_UP_MS = 5000;
 static volatile bool wantNamePub = false;   // the page set the name: tell the broker (retained)
 static int power = 0;
 static const uint32_t RETRY_MS = 5000;
@@ -60,7 +67,7 @@ static const char *devTopic(const char *sub) {
 
 // The web page's requests run inside the network code, where nothing may wait for the network:
 // what they publish waits here for loop().
-struct Waiting { char sub[16], payload[12]; };
+struct Waiting { char sub[24], payload[12]; };
 static Waiting waiting[12];
 static uint8_t nWaiting = 0;
 
@@ -82,7 +89,24 @@ void pub(const char *sub, const char *payload) {
 bool connected() { return up; }
 bool everConnected() { return ever; }
 uint32_t downFor() { return up || !downSince ? 0 : millis() - downSince; }
-void setPowerReading(int a0) { power = a0; }
+bool catchingUp() { return up && millis() - connectedAt < CATCH_UP_MS; }
+
+// power: the mean of the last 6 readings, as Node-RED did it
+static int powers[6];
+static uint8_t nPowers = 0, atPower = 0;
+void setPowerReading(int a0) {
+  power = a0;
+  powers[atPower] = a0;
+  atPower = (atPower + 1) % 6;
+  if (nPowers < 6) nPowers++;
+}
+float kw() {
+  if (S.kwDiv <= 0 || !nPowers) return 0;
+  float s = 0;
+  for (uint8_t i = 0; i < nPowers; i++) s += powers[i];
+  const float v = (s / nPowers - S.kwZero) / S.kwDiv;
+  return v > 0 ? v : 0;
+}
 int powerReading() { return power; }
 
 const char *stateText() {
@@ -113,15 +137,19 @@ static void pubStatus() {
   pub("msg/msg", msg);
   char a[8]; itoa(power, a, 10);
   pub("state/power", a);
+  if (S.kwDiv > 0) { char k[12]; dtostrf(kw(), 1, 1, k); pub("state/kw", k); }
+  static uint8_t slow = 0;
+  if (slow++ % 15 == 0) { itoa(WiFi.RSSI(), a, 10); pub("state/rssi", a); }      // every 30 s
 }
 
 // The fan settings that come over config/..., as one retained JSON.
 void pubConfig() {
   if (!can_yield() || !client.connected()) return;
-  char j[160];
+  char j[200], div[12];
+  dtostrf(S.kwDiv, 1, 2, div);
   snprintf(j, sizeof j, "{\"rpin\":%u,\"rhigh\":%u,\"ppin\":%u,\"phigh\":%u,\"pwmtype\":%u,\"pwmmax\":%u,"
-                        "\"ondelay\":%u,\"resume\":%u,\"after\":%u}",
-           S.relayPin, S.relayHigh, S.pwmPin, S.pwmHigh, S.pwmType, S.pwmMax, S.onDelay, S.resume, S.resumeAfter);
+                        "\"ondelay\":%u,\"resume\":%u,\"after\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
+           S.relayPin, S.relayHigh, S.pwmPin, S.pwmHigh, S.pwmType, S.pwmMax, S.onDelay, S.resume, S.resumeAfter, S.kwZero, div, S.ha);
   client.publish(topic("state/config"), j, true);
 }
 
@@ -146,6 +174,7 @@ static void pubAllState() {
   pubInfo();
   pubConfig();
   pubWebState(web::on());
+  automode::publishState();
   fan::publishState();            // what the fan is doing now; the commands come from the broker's retained ones
 }
 
@@ -173,6 +202,13 @@ static void onName(const byte *payload, unsigned int len) {
   reconnect();                                          // subscribe and announce under the new name
 }
 
+static float number(const byte *p, unsigned int len) {
+  char b[16];
+  if (len > sizeof b - 1) len = sizeof b - 1;
+  memcpy(b, p, len); b[len] = 0;
+  return atof(b);
+}
+
 // config/<key>: the fan settings over MQTT (retained), checked like the page's.
 static void onConfig(const char *key, const byte *payload, unsigned int len) {
   const int v = fanlogic::payloadNumber(payload, len);
@@ -185,6 +221,28 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
     if (v < 10 || v > 3600) { logf("config/after refused: 10 to 3600 s"); return; }
     if (S.resumeAfter != v) { S.resumeAfter = v; settings::save(); }
     pubConfig(); return;
+  }
+  if (!strcmp(key, "ha"))           { if (S.ha != on) { S.ha = on; settings::save(); } wantAnnounce = true; pubConfig(); return; }
+  if (!strcmp(key, "kwzero"))       { if (v <= 1023 && S.kwZero != v) { S.kwZero = v; settings::save(); } pubConfig(); return; }
+  if (!strcmp(key, "kwdiv")) {
+    const float d = number(payload, len);
+    if (d < 0 || d > 10000) { logf("config/kwdiv refused: 0 to 10000"); return; }
+    if ((d > 0) != (S.kwDiv > 0)) wantAnnounce = true;     // the kW reading comes or goes
+    if (S.kwDiv != d) { S.kwDiv = d; settings::save(); }
+    pubConfig(); return;
+  }
+  if (!strcmp(key, "temptopic") || !strcmp(key, "humtopic")) {
+    if (len > 80) { logf("config/%s refused: up to 80 characters", key); return; }
+    String n; n.reserve(len);
+    for (unsigned int i = 0; i < len; i++) n += (char)payload[i];
+    n.trim();
+    if (n.indexOf('+') >= 0 || n.indexOf('#') >= 0) { logf("config/%s refused: one topic, no wildcards", key); return; }
+    String &cur = key[0] == 't' ? S.tempTopic : S.humTopic;
+    if (cur == n) return;
+    cur = n;
+    settings::save();
+    reconnect();
+    return;
   }
   // Pins: a change restarts the controller (the outputs are set up once, at start-up).
   uint8_t rp = S.relayPin, pp = S.pwmPin; bool rh = S.relayHigh, ph = S.pwmHigh;
@@ -210,20 +268,31 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   if (len == 0) return;
   const int v = fanlogic::payloadNumber(payload, len);
 
+  const bool isTemp = S.tempTopic == t, isHum = S.humTopic == t;
+  if (isTemp || isHum) {
+    if (isdigit(payload[0]) || payload[0] == '-') (isTemp ? automode::outdoorTemp : automode::outdoorHumidity)(number(payload, len));
+    return;
+  }
+
   // allfans: copy the command to this fan's own topic, which then applies it. Retained, except
-  // cmd/webui: a retained "1" would turn every fan's page on at each reconnect.
+  // cmd/webui and cmd/reboot: a kept "1" would do it again at each reconnect.
   const char *rest = after(t, "allfans");
   if (rest) {
     char dst[112], num[8];
     snprintf(dst, sizeof dst, "%s/%s/%s", S.prefix.c_str(), settings::topicName(), rest);
-    itoa(v, num, 10);
-    client.publish(dst, num, strcmp(rest, "cmd/webui") != 0);
+    if (!strncmp(rest, "cmd2/", 5)) {                    // as it came: a trigger can be -2.5
+      const unsigned int n = len < sizeof num - 1 ? len : sizeof num - 1;
+      memcpy(num, payload, n); num[n] = 0;
+    } else itoa(v, num, 10);
+    client.publish(dst, num, strcmp(rest, "cmd/webui") != 0 && strcmp(rest, "cmd/reboot") != 0);
     Serial.printf("\r\nMqtt out [%s] >%s<", dst, num);
     return;
   }
 
   rest = after(t, settings::topicName());
   if (!rest) return;
+  // Just after connecting these are what the broker kept, not someone's hand.
+  const bool byHand = !catchingUp();
   if (!strncmp(rest, "config/", 7))      onConfig(rest + 7, payload, len);
   else if (!strcmp(rest, "cmd/webui"))   web::remote(payload[0] == '1' || (len > 1 && payload[0] == 'o' && payload[1] == 'n'));
   else if (!strcmp(rest, "owner")) {
@@ -233,8 +302,23 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
       logf("WARNING: the name \"%s\" is also used by unit %s", settings::topicName(), o);
     }
   }
-  else if (!strcmp(rest, "cmd/run"))     fan::cmdRun(payload[0] == '0' ? 0 : payload[0] == '1' ? 1 : 2);
-  else if (!strcmp(rest, "cmd/speed"))   fan::cmdSpeed(v);
+  else if (!strcmp(rest, "cmd/run")) {
+    const int run = payload[0] == '0' ? 0 : payload[0] == '1' ? 1 : 2;
+    if (byHand) automode::runByHand(run);
+    fan::cmdRun(run);
+  }
+  else if (!strcmp(rest, "cmd/speed")) {
+    if (byHand) automode::speedByHand(constrain(v, 0, 100));
+    fan::cmdSpeed(v);
+  }
+  else if (!strcmp(rest, "cmd/reboot")) {                // never a kept one: that would go on for ever
+    if (byHand && payload[0] == '1') { restarts::because("Asked over MQTT"); ota::scheduleRestart(500); }
+  }
+  else if (!strncmp(rest, "cmd2/", 5)) {
+    char what[24];
+    strlcpy(what, rest + 5, sizeof what);                // rest is in the buffer that publishing uses
+    automode::set(what, number(payload, len));
+  }
   else if (!strcmp(rest, "cmd/pwmtype")) fan::cmdPwmType(payload[0] == '0' ? 0 : 1);
   else if (!strcmp(rest, "cmd/pwmmax"))  fan::cmdPwmMax(v);
   else if (!strcmp(rest, "cmd/pwm"))     fan::cmdPwm(v);
@@ -265,12 +349,56 @@ static void connectNow() {
     client.subscribe(sub, 1);
     snprintf(sub, sizeof sub, "%s/allfans/cmd2/#", S.prefix.c_str());
     client.subscribe(sub, 1);
+    client.subscribe(topic("cmd2/#"), 1);
+    if (S.tempTopic.length()) client.subscribe(S.tempTopic.c_str());
+    if (S.humTopic.length()) client.subscribe(S.humTopic.c_str());
+    connectedAt = millis();
+    up = true;
+    wantAnnounce = true;
     pubAllState();
     lastStatus = millis();
   } else {
     lastRc = client.state() ? client.state() : -1;
     Serial.printf("failed, rc=%d, retry in %u s", lastRc, (unsigned)(RETRY_MS / 1000));
   }
+}
+
+// ---- Home Assistant ----
+struct Counter : Print {                                  // how long the message will be
+  size_t n = 0;
+  size_t write(uint8_t) override { n++; return 1; }
+  size_t write(const uint8_t *, size_t k) override { n += k; return k; }
+};
+struct Sender : Print {                                   // to the broker, 128 bytes at a time
+  uint8_t b[128]; size_t n = 0;
+  size_t write(uint8_t c) override { b[n++] = c; if (n == sizeof b) flush(); return 1; }
+  size_t write(const uint8_t *p, size_t k) override { for (size_t i = 0; i < k; i++) write(p[i]); return k; }
+  void flush() override { if (n) client.write(b, n); n = 0; }
+};
+static String haTopic(const char *id) { return String("homeassistant/device/farmfan_") + id + "/config"; }
+
+// Any message written by `write`, retained, straight to the broker.
+template <class W> static size_t publishWritten(const String &t, W write) {
+  Counter c;
+  write(c);
+  if (!client.beginPublish(t.c_str(), c.n, true)) return 0;
+  Sender s;
+  write(s);
+  s.flush();
+  return client.endPublish() ? c.n : 0;
+}
+
+static void sendAnnouncement() {
+  wantAnnounce = false;
+  const String t = haTopic(settings::mac4());
+  if (!S.ha) { client.publish(t.c_str(), (const uint8_t *)"", 0, true); return; }   // empty: remove it
+  const String ip = WiFi.localIP().toString(), base = S.prefix + "/" + settings::topicName(), dev = S.prefix + "/dev/" + settings::mac4();
+  const ha::Info i = {base.c_str(), dev.c_str(), settings::mac4(), settings::topicName(), settings::deviceId(), ip.c_str(),
+                      BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0};
+  const size_t n = publishWritten(t, [&i](Print &o) { ha::write(o, i); });
+  publishWritten(haTopic("allfans"), [](Print &o) { ha::writeAll(o, S.prefix.c_str()); });
+  if (n) logf("announced to Home Assistant (%u bytes)", (unsigned)n);
+  else logf("couldn't announce to Home Assistant");
 }
 
 void begin() {
@@ -300,6 +428,7 @@ void loop() {
   up = client.connected();
   if (up) {
     client.loop();
+    if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in
     if (nWaiting) {
       Waiting w[sizeof waiting / sizeof waiting[0]];
       const uint8_t n = nWaiting;

@@ -14,6 +14,7 @@
 #include "src/webui/net.h"
 #include "settings.h"
 #include "fan.h"
+#include "automode.h"
 #include "mqtt.h"
 #include "web.h"
 #include "health.h"
@@ -40,6 +41,7 @@ void setup() {
 void loop() {
   webui::loop();
   mqtt::loop();
+  automode::loop();
   fan::loop();
   web::loop();
   health::loop();

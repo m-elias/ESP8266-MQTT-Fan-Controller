@@ -5,6 +5,7 @@
 #define BOARD_NAME   "NodeMCU ESP8266"
 #define BUTTON_PIN   0          // FLASH: hold 10 s to clear the admin password, 30 s to erase everything
 #define WEBUI_BUTTON_NAME "FLASH"
+#define FAN_HAS_SPEED 1         // has the PWM / frequency output
 
 // Defaults for the pins (all can be changed on the Settings page); these match the old sketch.
 #define FAN_DEFAULT_RELAY_PIN   12   // D6

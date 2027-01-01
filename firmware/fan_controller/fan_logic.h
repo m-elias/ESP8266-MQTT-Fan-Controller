@@ -40,4 +40,28 @@ inline int payloadNumber(const unsigned char *p, unsigned int len) {
   return (int)v;
 }
 
+// ---- automatic modes ----
+enum Mode : uint8_t { MANUAL = 0, WARMING = 1, COOLING = 2, DRYING = 3 };   // cmd2/mode, as before
+
+// Warming runs the fan while it's warmer outside than the trigger, cooling while it's colder,
+// with half a degree each way so it doesn't switch back and forth.
+inline bool wantRun(uint8_t mode, bool on, float outC, float triggerC) {
+  if (mode == WARMING) return outC > triggerC + (on ? -0.5f : 0.5f);
+  if (mode == COOLING) return outC < triggerC + (on ? 0.5f : -0.5f);
+  return on;
+}
+
+// How much more water the outside air could take up, g/m3.
+inline float dryingCapacity(float c, float rh) {
+  const float most = 5.02f + 0.323f * c + 0.00818f * c * c + 0.000312f * c * c * c;
+  const float left = most * (1.0f - rh / 100.0f);
+  return left > 0 ? left : 0;
+}
+inline int dryingSpeed(float capacity, int factor, int minPct, int maxPct) {
+  int v = (int)(capacity * factor + 0.5f);
+  if (v > maxPct) v = maxPct;
+  if (v < minPct) v = minPct;
+  return v;
+}
+
 }  // namespace fanlogic

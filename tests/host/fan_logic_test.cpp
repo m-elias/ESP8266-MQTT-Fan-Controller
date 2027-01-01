@@ -43,6 +43,19 @@ int main() {
   CHECK(payloadNumber((const unsigned char *)"abc", 3) == 0);
   CHECK(payloadNumber((const unsigned char *)"99999999999", 11) == 100000);   // no overflow
 
+  // warming / cooling, half a degree each way
+  CHECK(!wantRun(COOLING, false, 9.6f, 10));  CHECK(wantRun(COOLING, false, 9.4f, 10));
+  CHECK(wantRun(COOLING, true, 10.4f, 10));   CHECK(!wantRun(COOLING, true, 10.6f, 10));
+  CHECK(!wantRun(WARMING, false, 10.4f, 10)); CHECK(wantRun(WARMING, false, 10.6f, 10));
+  CHECK(wantRun(WARMING, true, 9.6f, 10));    CHECK(!wantRun(WARMING, true, 9.4f, 10));
+  CHECK(wantRun(COOLING, false, -12, -5.5f)); CHECK(wantRun(MANUAL, true, 0, 0) && !wantRun(MANUAL, false, 0, 0));
+  // drying
+  CHECK(dryingCapacity(20, 100) == 0);
+  CHECK(fabsf(dryingCapacity(20, 50) - 8.624f) < 0.01f);
+  CHECK(dryingSpeed(8.624f, 8, 20, 75) == 69);
+  CHECK(dryingSpeed(8.624f, 15, 20, 75) == 75);
+  CHECK(dryingSpeed(0.5f, 8, 20, 75) == 20);
+
   if (fails) { printf("%d failed\n", fails); return 1; }
   printf("all fan rule tests passed\n");
   return 0;

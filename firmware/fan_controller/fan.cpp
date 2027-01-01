@@ -118,6 +118,8 @@ State state() {
   return s;
 }
 
+bool commandedOn() { return commanded; }
+
 void cmdRun(int v) {
   if (v == 0) {
     if (relayOn) {                       // switching a running fan off: the delay before it may start again
