@@ -423,8 +423,8 @@ void loop() {
 
 }  // namespace web
 
-// The setup hotspot's WPA2 password: secrets.h, else "fanctl-" and the device's 4 characters
-// (hotspot FanCtl-3B02: fanctl-3b02).
+// The setup hotspot is open (the page still needs the admin password), unless secrets.h has a
+// password for it.
 String webui::appHotspotPassword() {
-  return strlen(FAN_HOTSPOT_PASS) ? String(FAN_HOTSPOT_PASS) : String("fanctl-") + settings::mac4();
+  return FAN_HOTSPOT_PASS;
 }

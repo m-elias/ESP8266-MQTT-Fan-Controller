@@ -75,7 +75,7 @@ broker has been gone 2 minutes, after `cmd/webui` = `1`, and for 30 minutes afte
 it's off and its memory free.
 
 ## Setup hotspot and recovery
-No Wi-Fi for 1 minute after start-up or after saving a network, or a working connection gone for 5 minutes: hotspot `FanCtl-3B02` (WPA2, password `fanctl-3b02`, or `FAN_HOTSPOT_PASS`),
+No Wi-Fi for 1 minute after start-up or after saving a network, or a working connection gone for 5 minutes: hotspot `FanCtl-3B02` (open; `FAN_HOTSPOT_PASS` gives it a WPA2 password),
 802.11g, with the same page; it closes once the unit rejoins. The board restarts itself if its biggest
 free memory block stays under 4 KB for a minute (at most once an hour, with its reason in the log and the
 restart record). It never restarts for lost Wi-Fi or a lost broker: it keeps trying to rejoin.

@@ -11,6 +11,6 @@
 #define FAN_MQTT_USER     "fans"
 #define FAN_MQTT_PASS     ""
 #define FAN_MQTT_PREFIX   "farm/fans"
-// The setup hotspot's WPA2 password. "" = "fanctl-" and the device's 4 characters, as in its
-// name: hotspot FanCtl-3B02 has the password fanctl-3b02.
+// The setup hotspot's WPA2 password, 8 characters or more. "" = an open hotspot (the page on it
+// still needs the admin password).
 #define FAN_HOTSPOT_PASS  ""
