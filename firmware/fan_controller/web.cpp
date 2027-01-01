@@ -203,7 +203,7 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
     case 5:
       o = F("<section><h2>Wi-Fi</h2><form method=post action=/wifi><input id=ssid name=ssid maxlength=32 required placeholder='Network name' value='");
       o += esc(net::savedSsid());
-      o += F("'><input type=password name=pass maxlength=64 placeholder='Password (blank keeps the saved one)'>"
+      o += F("'><input type=password name=pass maxlength=64 placeholder='Password (blank keeps the saved one, same network only)'>"
              "<button>Save and join</button><button type=button class=alt id=scan>Scan</button></form><div id=nets></div>"
              // The scan runs only when asked; names are set as text, never as HTML.
              "<script>(function(){var b=document.getElementById('scan'),l=document.getElementById('nets'),n=0;"
@@ -310,6 +310,7 @@ static void addRoutes() {
     else {
       const String ssid = arg(r, "ssid"), pass = webui::formArg(r, "pass");
       if (ssid.length() < 1 || ssid.length() > 32 || pass.length() > 64) note("Network name up to 32 and password up to 64 characters.", true);
+      else if (!pass.length() && ssid != net::savedSsid()) note("Not saved: \"" + ssid + "\" is another network, so it needs its own password.", true);
       else { net::requestConnect(ssid, pass); note("Saved. Joining \"" + ssid + "\"..."); }
     }
     webui::redirect(r, "/");
