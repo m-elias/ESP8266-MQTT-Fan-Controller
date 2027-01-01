@@ -69,7 +69,7 @@ Settings Node-RED had for each fan:
 
 ## The web page
 One plain page at `http://fan-3b02.local/` (admin password): status, the log, firmware upload, and
-overrides for Wi-Fi, the broker and the name (each with a way back to the built-in one). The server
+overrides for Wi-Fi (with a scan), the broker and the name (each with a way back to the built-in one). The server
 runs until set-up is done, for 10 minutes after start-up, while the setup hotspot is open, when the
 broker has been gone 2 minutes, after `cmd/webui` = `1`, and for 30 minutes after each visit; otherwise
 it's off and its memory free.

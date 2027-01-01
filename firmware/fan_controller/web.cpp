@@ -191,10 +191,21 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
       o += esc(S.prefix) + "/dev/" + settings::mac4() + "/name.</p></section>";
       return true;
     case 5:
-      o = F("<section><h2>Wi-Fi</h2><form method=post action=/wifi><input name=ssid maxlength=32 required placeholder='Network name' value='");
+      o = F("<section><h2>Wi-Fi</h2><form method=post action=/wifi><input id=ssid name=ssid maxlength=32 required placeholder='Network name' value='");
       o += esc(net::savedSsid());
       o += F("'><input type=password name=pass maxlength=64 placeholder='Password (blank keeps the saved one)'>"
-             "<button>Save and join</button></form>");
+             "<button>Save and join</button><button type=button class=alt id=scan>Scan</button></form><div id=nets></div>"
+             // The scan runs only when asked; names are set as text, never as HTML.
+             "<script>(function(){var b=document.getElementById('scan'),l=document.getElementById('nets'),n=0;"
+             "function say(t){l.textContent='';var p=document.createElement('p');p.className='hint';p.textContent=t;l.appendChild(p);b.disabled=false}"
+             "function ask(){var x=new XMLHttpRequest();x.open('GET','/scan?'+Date.now());x.timeout=8000;"
+             "x.onload=function(){var d;try{d=JSON.parse(x.responseText)}catch(e){return say('Sign in again, then scan.')}"
+             "if(d.scanning){if(++n<20)setTimeout(ask,1500);else say('No result. Try again.');return}if(d.error)return say(d.error);"
+             "d.networks.sort(function(a,b){return b.rssi-a.rssi});say(d.networks.length?'Tap one to use its name. 2.4 GHz only; hidden networks are not listed.':'No networks heard.');"
+             "d.networks.forEach(function(w){var k=document.createElement('button');k.type='button';k.className='alt';"
+             "k.textContent=w.ssid+' ('+w.rssi+' dBm)';k.onclick=function(){document.getElementById('ssid').value=w.ssid};l.appendChild(k)})};"
+             "x.onerror=x.ontimeout=function(){if(++n<20)setTimeout(ask,1500);else say('No answer. Try again.')};x.send()}"
+             "b.onclick=function(){n=0;say('Scanning...');b.disabled=true;ask()}})()</script>");
       if (strlen(FAN_WIFI_SSID) && net::savedSsid() != FAN_WIFI_SSID) {
         o += F("<form method=post action=/wifi><input type=hidden name=builtin value=1><button class=alt>Use the built-in network (");
         o += esc(FAN_WIFI_SSID);
@@ -277,6 +288,10 @@ static void addRoutes() {
     if (!settings::setName(n)) note("Name: letters, numbers, - and _ (up to 23).", true);
     else { note(n.length() ? "Name saved: topics " + S.prefix + "/" + n + "/..." : String("Name cleared: the device ID is used.")); mqtt::nameChanged(); }
     webui::redirect(r, "/");
+  });
+  sv.on("/scan", HTTP_GET, [](AsyncWebServerRequest *r) {          // {"scanning":true} until it's done
+    if (!admin(r)) { r->send(403, "text/plain", "Sign in"); return; }
+    r->send(200, "application/json", net::scanJson());
   });
   sv.on("/wifi", HTTP_POST, [](AsyncWebServerRequest *r) {
     if (!admin(r)) { webui::redirect(r, "/"); return; }
