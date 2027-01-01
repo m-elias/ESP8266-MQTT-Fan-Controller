@@ -24,4 +24,5 @@
 #define WEBUI_LOG_LINES 16                         // the plain page shows them all
 #define WEBUI_DEFAULT_SSID FAN_WIFI_SSID           // used until the page saves another network
 #define WEBUI_DEFAULT_PASS FAN_WIFI_PASS
-#define WEBUI_HOTSPOT_AFTER_MS (5UL * 60 * 1000)   // a router restart opens no hotspots
+#define WEBUI_HOTSPOT_AFTER_MS (5UL * 60 * 1000)   // Wi-Fi lost: a router restart opens no hotspots
+#define WEBUI_HOTSPOT_JOIN_MS  (60UL * 1000)       // not joined since start-up, or since "Save and join"
