@@ -18,12 +18,21 @@ static bool commanded = false;
 static bool lockActive = false;          // the relay may not switch on yet
 static uint32_t lockStart = 0, lockLen = 0;
 static int speedCmd = 0, pwmCmd = 0;
+static fanlogic::RecentMax recent;       // how fast the fan has been running lately
 static bool resumeDone = false;
 static bool lastDirty = false;
 static uint32_t lastDirtyAt = 0;
 static uint32_t ledAt = 0;
 
-static void setRelayPin(bool on) { digitalWrite(S.relayPin, on == S.relayHigh ? HIGH : LOW); relayOn = on; }
+static uint32_t onDelayMs() { return (uint32_t)S.onDelay * 1000UL; }
+static void noteSpeed() { if (relayOn) recent.add(pwmCmd, millis(), onDelayMs()); }
+static uint32_t offDelayMs() { return fanlogic::lockoutMs(recent.get(pwmCmd), S.pwmMax, onDelayMs()); }
+
+static void setRelayPin(bool on) {
+  digitalWrite(S.relayPin, on == S.relayHigh ? HIGH : LOW);
+  if (on && !relayOn) recent.start(millis());
+  relayOn = on;
+}
 
 // What the fan is doing, kept in the RTC memory (it survives a restart, not a power cut), so a
 // restart that leaves the pins as they were (a firmware restart, a crash, the watchdog) doesn't
@@ -61,6 +70,7 @@ static void writePwm(int v) {
 }
 
 static void setPwm(int v) {
+  noteSpeed();                             // the speed it had until now
   pwmCmd = constrain(v, 0, (int)S.pwmMax);
   writePwm(pwmCmd);
   pubInt("state/pwm", pwmCmd);
@@ -112,7 +122,7 @@ State state() {
   s.run = fanlogic::runState(relayOn, commanded);
   s.speed = speedCmd;
   s.pwm = pwmCmd;
-  if (relayOn) s.waitS = fanlogic::lockoutMs(pwmCmd, S.pwmMax, (uint32_t)S.onDelay * 1000UL) / 1000;
+  if (relayOn) s.waitS = offDelayMs() / 1000;
   else if (lockActive) { const uint32_t e = millis() - lockStart; s.waitS = e >= lockLen ? 0 : (lockLen - e + 999) / 1000; }
   else s.waitS = 0;
   return s;
@@ -124,7 +134,8 @@ void cmdRun(int v) {
   if (v == 0) {
     if (relayOn) {                       // switching a running fan off: the delay before it may start again
       lockStart = millis();
-      lockLen = fanlogic::lockoutMs(pwmCmd, S.pwmMax, (uint32_t)S.onDelay * 1000UL);
+      noteSpeed();
+      lockLen = offDelayMs();
       lockActive = true;
     }
     commanded = false;
@@ -187,6 +198,7 @@ void settingsChanged() {
 
 void loop() {
   const uint32_t now = millis();
+  noteSpeed();
   if (lockActive && now - lockStart >= lockLen) lockActive = false;
   if (commanded && !relayOn && !lockActive) {
     setRelayPin(true);

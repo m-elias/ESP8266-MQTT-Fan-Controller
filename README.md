@@ -16,6 +16,10 @@ fan stays off until the broker sends its retained `cmd/run` and `cmd/speed` (and
 start delay); optional `config/resume` carries on with the last state if MQTT hasn't connected after
 `config/after` seconds.
 
+The start delay counts from power-on, or from when a running fan is switched off: in full at full speed, less at lower
+speeds. It goes by the highest speed within the last start delay, so slowing a fan just before stopping it doesn't shorten it.
+A fan that has been off for longer than that starts at once.
+
 ## Set-up
 Wi-Fi and the broker are built in: copy `firmware/fan_controller/secrets.example.h` to `secrets.h`
 (not committed) and fill it in. Each unit's ID comes from the end of its MAC (`fan-3b02`): its MQTT

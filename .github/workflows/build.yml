@@ -34,7 +34,10 @@ jobs:
           arduino-cli core install "esp8266:esp8266@$(cat scripts/core-version.txt)"
           grep -v '^#' scripts/libraries.txt | grep -v '^$' | while read -r lib; do arduino-cli lib install "$lib"; done
       - name: Build
-        run: scripts/build.sh ci
+        # A commit called "test-15: ..." builds as v0.1.0-test-15, ready to install.
+        run: |
+          V=$(git log -1 --format=%s | sed -nE 's/^(test-[0-9]+):.*/v0.1.0-\1/p')
+          scripts/build.sh "${V:-ci}"
       - name: Size
         run: |
           ls -l build/*.bin

@@ -26,6 +26,27 @@ int main() {
   CHECK(lockoutMs(500, 300, 60000) == 60000);     // above max is max
   CHECK(lockoutMs(10, 0, 60000) == 5000);         // no divide by zero
 
+  // slowed down just before switching off: the delay goes by the highest speed in the window
+  {
+    RecentMax m; uint32_t t = 0xFFFFF000u;              // across the millis() roll-over
+    m.start(t);
+    for (int i = 0; i < 300; i++, t += 1000) m.add(300, t, 60000);
+    m.add(3, t, 60000);
+    CHECK(m.get(3) == 300);
+    CHECK(lockoutMs(m.get(3), 300, 60000) == 60000);
+    for (int i = 0; i < 59; i++, t += 1000) m.add(3, t, 60000);
+    CHECK(m.get(3) == 300);                             // still within the minute
+    for (int i = 0; i < 8; i++, t += 1000) m.add(3, t, 60000);
+    CHECK(m.get(3) == 3);                               // forgotten after it
+    m.add(75, t, 60000);
+    CHECK(m.get(3) == 75);                              // a step in between counts on its own
+    m.add(3, t + 500000, 60000);
+    CHECK(m.get(3) == 3);                               // a long gap
+    m.add(300, t + 500000, 60000); m.start(t + 501000);
+    CHECK(m.get(0) == 0);                               // a new run starts afresh
+    CHECK(m.get(100) == 100);                           // never below the speed now
+  }
+
   // run state
   CHECK(runState(false, false) == 0);
   CHECK(runState(true, true) == 1);
