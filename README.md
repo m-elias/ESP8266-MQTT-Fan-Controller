@@ -11,7 +11,10 @@ NodeMCU-style ESP8266 with 4 MB flash. The network, sign-in, firmware updates an
 Outputs are switched off once, at power-on. After that only a command changes them. Losing Wi-Fi or
 the broker never stops, starts or restarts the fan; the retry is non-blocking. A restart of the board
 itself (a firmware update, a crash, the recovery restarts below) doesn't stop it either: what the fan
-was doing is kept in RTC memory and the relay stays on through the restart. After a power failure a fan
+was doing is kept in RTC memory, and the relay's output stays driven through the restart. At start-up the
+firmware checks the chip's registers for that: if the output was let go even for a moment (the reset button,
+the hardware watchdog), it counts as a stop, and the fan starts again after the full start delay. The log
+says which it was. After a power failure a fan
 that was running starts again at its last speed once the start delay is over, with or without Wi-Fi and
 the broker. If the broker answers first, the command it kept (`cmd/run`, retained) decides, so a stop sent
 while the power was off holds; if it answers later, that stop is applied then. With `config/resume` = `0` the

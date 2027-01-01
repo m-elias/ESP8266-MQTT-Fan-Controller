@@ -34,20 +34,42 @@ static void setRelayPin(bool on) {
   relayOn = on;
 }
 
-// What the fan is doing, kept in the RTC memory (it survives a restart, not a power cut), so a
-// restart that leaves the pins as they were (a firmware restart, a crash, the watchdog) doesn't
-// stop the fan: it carries on at once. After power-on or the reset pin it starts off, as always.
-struct Rtc { uint32_t magic; uint8_t run, relay, speed, pad; uint32_t check; };
+// What the fan is doing, kept in the RTC memory (it survives a restart, not a power cut), so the
+// fan carries on after a restart: at once if the relay's output never dropped, else after the
+// full start delay. After power-on or the reset pin the state saved in flash decides.
+struct Rtc { uint32_t magic; uint8_t run, relay, speed, pin; uint32_t check; };
 static const uint32_t RTC_WORD = 64;            // after the restart record (words 32-45)
-static const uint32_t RTC_MAGIC = 0x46414E31;   // "FAN1"
-static uint32_t rtcSum(const Rtc &r) { return (r.magic ^ (r.run | r.relay << 8 | r.speed << 16)) * 2654435761u; }
+static const uint32_t RTC_MAGIC = 0x46414E32;   // "FAN2"
+static uint32_t rtcSum(const Rtc &r) { return (r.magic ^ (r.run | r.relay << 8 | r.speed << 16 | (uint32_t)r.pin << 24)) * 2654435761u; }
 static void rtcSave() {
-  Rtc r = { RTC_MAGIC, (uint8_t)(commanded ? 1 : 0), (uint8_t)(relayOn ? 1 : 0), (uint8_t)speedCmd, 0, 0 };
+  Rtc r = { RTC_MAGIC, (uint8_t)(commanded ? 1 : 0), (uint8_t)((relayOn ? 1 : 0) | (S.relayHigh ? 2 : 0)), (uint8_t)speedCmd, S.relayPin, 0 };
   r.check = rtcSum(r);
   ESP.rtcUserMemoryWrite(RTC_WORD, (uint32_t *)&r, sizeof r);
 }
 static bool rtcLoad(Rtc &r) {
   return ESP.rtcUserMemoryRead(RTC_WORD, (uint32_t *)&r, sizeof r) && r.magic == RTC_MAGIC && r.check == rtcSum(r) && r.speed <= 100;
+}
+
+// The relay's output through a restart. The chip's own restarts (ours, a crash, the software
+// watchdog) leave the pins driving; then the Arduino core makes every pin an input, which would
+// drop the relay until begin(). resetPins() below replaces that step and leaves the relay's pin
+// alone, but only if the chip's registers show it is still driven on as we left it. Any reset
+// that let go of the pin, however briefly, also cleared those registers, and nothing before this
+// puts them back. So: still set = never dropped; anything else = it dropped, and counts as a stop.
+static int8_t heldPin = -1;                     // the relay's pin, if it was still on
+static bool stillDriven(uint8_t pin, bool high) {
+  const uint32_t bit = 1UL << pin;
+  return (GPE & bit) && (GPF(pin) & GPFFS(7)) == GPFFS(GPFFS_GPIO(pin)) && !!(GPO & bit) == high && !!(GPI & bit) == high;
+}
+static void earlyPins() {                       // before setup(), before the constructors: no objects, no files
+  // (the SDK counts from 64 words lower than ESP.rtcUserMemoryRead() does)
+  Rtc r;
+  heldPin = -1;
+  if (system_rtc_mem_read(64 + RTC_WORD, &r, sizeof r) && r.magic == RTC_MAGIC && r.check == rtcSum(r) && (r.relay & 1) &&
+      (r.pin == 4 || r.pin == 5 || (r.pin >= 12 && r.pin <= 15)) && stillDriven(r.pin, r.relay & 2))
+    heldPin = r.pin;
+  for (uint8_t i = 0; i <= 16; i++)
+    if (i != heldPin && (i < 6 || i > 11)) pinMode(i, INPUT);      // 6-11: the flash chip's
 }
 
 static void pubInt(const char *sub, int v) {
@@ -90,9 +112,9 @@ void begin() {
   const uint8_t why = ri ? (uint8_t)ri->reason : (uint8_t)REASON_DEFAULT_RST;
   Rtc r;
   const bool was = rtcLoad(r) && why != REASON_DEFAULT_RST && why != REASON_EXT_SYS_RST && why != REASON_DEEP_SLEEP_AWAKE;
-  // The pins kept their level through these restarts: a relay that was on stays on (written
-  // before the pin becomes an output again, so it never drops).
-  const bool keepRelay = was && r.relay && (why == REASON_SOFT_RESTART || why == REASON_EXCEPTION_RST || why == REASON_SOFT_WDT_RST);
+  // On only if it never went off (written before pinMode(), so it doesn't drop here either).
+  const bool keepRelay = was && r.run && (r.relay & 1) && heldPin == S.relayPin && !!(r.relay & 2) == S.relayHigh;
+  if (heldPin >= 0 && heldPin != S.relayPin) pinMode(heldPin, INPUT);   // the wiring was changed: let go of the old pin
   setRelayPin(keepRelay);
   pinMode(S.relayPin, OUTPUT);
   pinMode(S.pwmPin, OUTPUT);
@@ -111,7 +133,8 @@ void begin() {
     writePwm(pwmCmd);
     digitalWrite(FAN_CMD_LED_PIN, LOW);
     char b[80];
-    snprintf(b, sizeof b, "carrying on after the restart: running at %d %%%s", speedCmd, keepRelay ? "" : " once the start delay is over");
+    if (keepRelay) snprintf(b, sizeof b, "run output held through the restart: still running at %d %%", speedCmd);
+    else snprintf(b, sizeof b, "run output dropped in the restart: starting at %d %% in %lu s", speedCmd, (unsigned long)(lockLen / 1000));
     devlog::add("fan", b);
   } else if (!was && S.resume) {           // after a power failure: as it was before, with or without MQTT
     const settings::Last l = settings::loadLast();
@@ -230,3 +253,6 @@ void loop() {
 }
 
 }  // namespace fan
+
+// The core calls this first thing, in place of its own (which makes every pin an input).
+extern "C" void resetPins() { fan::earlyPins(); }
