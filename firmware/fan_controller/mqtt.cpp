@@ -404,7 +404,8 @@ void loop() {
   if (wantReconnect) applySettings();
   up = client.connected();
   if (up) {
-    client.loop();
+    client.loop();                        // one message at a time; all the broker kept come at once
+    for (uint8_t i = 0; i < 8 && wifiClient.available() && client.connected(); i++) client.loop();
     if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in
     if (nWaiting) {
       Waiting w[sizeof waiting / sizeof waiting[0]];

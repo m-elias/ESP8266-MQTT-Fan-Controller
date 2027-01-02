@@ -57,6 +57,8 @@ void loop() {
   web::loop();
   health::loop();
   if (millis() - powerAt >= 2000) { powerAt = millis(); mqtt::setPowerReading(analogRead(A0)); }
-  delay(2);
+  // Not shorter: waking every 2 ms made the radio lose the access point's slow (1 Mbps) frames, so
+  // networks that use them were hardly heard and the link dropped (bench: wifi_bench.h).
+  delay(20);
 }
 #endif
