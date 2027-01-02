@@ -32,9 +32,8 @@ struct LongScan : ESP8266WiFiScanClass {
   }
 };
 
-static void scans(const char *step) {
-  Serial.printf("%s\n", step);
-  for (int k = 0; k < 2; k++) result("normal scan", WiFi.scanNetworks(false, true));
+static void normalScans() { for (int k = 0; k < 2; k++) result("normal scan", WiFi.scanNetworks(false, true)); }
+static void longScans() {
   for (int k = 0; k < 2; k++) {
     if (!LongScan::start()) { Serial.println("  long scan refused"); continue; }
     const uint32_t t = millis();
@@ -46,12 +45,44 @@ static void scans(const char *step) {
     result("long scan", WiFi.scanComplete());
   }
 }
+static void scans(const char *step, bool longFirst = false) {
+  Serial.printf("%s\n", step);
+  if (longFirst) { longScans(); normalScans(); } else { normalScans(); longScans(); }
+}
 
 void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.printf("\n\nWi-Fi steps test, core %s, SDK %s\n", ESP.getCoreVersion().c_str(), ESP.getSdkVersion());
+  // First in the firmware's exact order (the radio settings before the radio is on, then a hotspot
+  // without a station), then a restart and the same things one by one.
+  uint32_t part = 0;
+  ESP.rtcUserMemoryRead(100, &part, 4);
   WiFi.persistent(false);
+  if (part != 0x57455032) {
+    WiFi.setSleepMode(WIFI_NONE_SLEEP);
+    WiFi.setAutoReconnect(true);
+    WiFi.setHostname("scan-test");
+    WiFi.mode(WIFI_AP);
+    WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
+    WiFi.setPhyMode(WIFI_PHY_MODE_11G);
+    WiFi.softAP("scan-test", nullptr, 1);
+    delay(5000);
+    WiFi.disconnect(false);
+    WiFi.mode(WIFI_AP_STA);
+    scans("A as the firmware does it, long scan first", true);
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.setPhyMode(WIFI_PHY_MODE_11N);
+    scans("B then the hotspot off, 802.11n");
+    part = 0x57455032;
+    ESP.rtcUserMemoryWrite(100, &part, 4);
+    Serial.println("restarting for the steps one by one");
+    delay(100);
+    ESP.restart();
+  }
+  part = 0;
+  ESP.rtcUserMemoryWrite(100, &part, 4);
   WiFi.mode(WIFI_STA);
   scans("1 station only");
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
