@@ -12,6 +12,8 @@ static void result(const char *what, int n) {
   delay(200);
 }
 
+static bool readA0 = false;              // step 7: the power reading, as the firmware takes it
+
 // The fan firmware's own scan (net.cpp LongScan): 150 to 300 ms per channel.
 struct LongScan : ESP8266WiFiScanClass {
   static bool start() {
@@ -36,7 +38,11 @@ static void scans(const char *step) {
   for (int k = 0; k < 2; k++) {
     if (!LongScan::start()) { Serial.println("  long scan refused"); continue; }
     const uint32_t t = millis();
-    while (WiFi.scanComplete() == WIFI_SCAN_RUNNING && millis() - t < 15000) delay(20);
+    while (WiFi.scanComplete() == WIFI_SCAN_RUNNING && millis() - t < 15000) {
+      static uint32_t at = 0;
+      if (readA0 && millis() - at >= 2000) { at = millis(); analogRead(A0); }
+      delay(20);
+    }
     result("long scan", WiFi.scanComplete());
   }
 }
@@ -62,6 +68,8 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setPhyMode(WIFI_PHY_MODE_11N);
   scans("6 hotspot off, 802.11n");
+  readA0 = true; analogRead(A0);
+  scans("7 + analog reading every 2 s");
   Serial.println("---- done; press reset to run it again ----");
 }
 
