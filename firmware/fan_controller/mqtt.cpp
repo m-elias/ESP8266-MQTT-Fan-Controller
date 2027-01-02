@@ -31,6 +31,7 @@ static bool ever = false;
 static uint32_t lastAttempt = 0;
 static uint32_t lastStatus = 0;
 static uint32_t ownerNoted = 0;
+static bool wantOwner = false;          // nobody has marked the name as theirs yet
 static uint32_t downSince = 0;          // not connected since (0 = connected)
 static int lastRc = 0;
 static bool up = false;                 // connected, as of the last loop() (safe to read from anywhere)
@@ -93,7 +94,7 @@ void pub(const char *sub, const char *payload) {
 bool connected() { return up; }
 bool everConnected() { return ever; }
 uint32_t downFor() { return up || !downSince ? 0 : millis() - downSince; }
-bool catchingUp() { return up && millis() - connectedAt < CATCH_UP_MS; }
+bool catchingUp() { return up && (wantTopics || millis() - connectedAt < CATCH_UP_MS); }
 
 // power: the mean of the last 6 readings, as Node-RED did it
 static int powers[6];
@@ -163,9 +164,10 @@ static void pubInfo() {
   snprintf(j, sizeof j, "{\"id\":\"%s\",\"name\":\"%s\",\"ip\":\"%s\",\"fw\":\"" FW_VERSION "\",\"topics\":\"%s/%s\"}",
            settings::deviceId(), S.name.c_str(), WiFi.localIP().toString().c_str(), S.prefix.c_str(), settings::topicName());
   client.publish(devTopic("info"), j, true);
-  // With a name: say which unit has it, to catch two given the same one.
-  if (S.name.length()) client.publish(topic("owner"), settings::mac4(), true);
 }
+// Whose the name is, retained: to catch two units given the same one, and so that a unit only ever
+// clears up topics that are its own. A mark of another unit is left (only takeOver() replaces it).
+static void pubOwner() { if (S.name.length()) client.publish(topic("owner"), settings::mac4(), true); }
 
 void pubWebState(bool on) { pub("state/webui", on ? "1" : "0"); }
 
@@ -260,11 +262,14 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
   ota::scheduleRestart(800);
 }
 
+static bool onRename(const char *t, const byte *payload, unsigned int len);
+
 static void onMessage(char *t, byte *payload, unsigned int len) {
   Serial.printf("\r\nMqtt in [%s] >", t);
   Serial.write(payload, len);
   Serial.print("<");
   if (!strcmp(t, devTopic("name"))) { onName(payload, len); return; }   // empty: the name was cleared
+  if (onRename(t, payload, len)) return;
   if (len == 0) return;
   const int v = fanlogic::payloadNumber(payload, len);
 
@@ -281,7 +286,9 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   if (!strncmp(rest, "config/", 7))      onConfig(rest + 7, payload, len);
   else if (!strcmp(rest, "cmd/webui"))   web::remote(payload[0] == '1' || (len > 1 && payload[0] == 'o' && payload[1] == 'n'));
   else if (!strcmp(rest, "owner")) {
-    if ((len != 4 || memcmp(payload, settings::mac4(), 4)) && (!ownerNoted || millis() - ownerNoted > 600000)) {
+    const bool other = len != 4 || memcmp(payload, settings::mac4(), 4);
+    wantOwner = false;
+    if (other && (!ownerNoted || millis() - ownerNoted > 600000)) {
       ownerNoted = millis() | 1;
       char o[8] = ""; memcpy(o, payload, len < 7 ? len : 7);
       logf("WARNING: the name \"%s\" is also used by unit %s", settings::topicName(), o);
@@ -310,8 +317,220 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   else if (!strcmp(rest, "cmd/ondelay")) fan::cmdOnDelay(v);
 }
 
+// ---- A new name ----
+// The topics carry the name, so a rename moves them: (1) look at what the broker holds under the new
+// name, (2) write this unit's settings there, or take over what another unit left, (3) once that is
+// in use, clear everything under the old name. What is still to do is noted in flash, so a power
+// cut or a lost link at any point only means it goes on at the next connection. The fan itself is
+// left alone throughout.
+//
+// SYNC: a message to ourselves. The broker answers in order, so once it is back, everything asked
+// for before it has come and everything sent before it has arrived.
+enum class Step : uint8_t { Idle, Look, LookLive, Settle, Owner, Sweep, Last };
+static Step step = Step::Idle;
+static uint32_t stepAt = 0, heardAt = 0;
+static uint16_t syncNo = 0;
+static bool synced = false;
+static uint32_t failedAt = 0;             // a step got no answer: again after RETRY_RENAME_MS, or at the next connection
+static const uint32_t RETRY_RENAME_MS = 10UL * 60 * 1000;
+static const uint32_t SYNC_MS = 15000, LIVE_MS = 6000, QUIET_MS = 3000, SWEEP_MAX_MS = 60000;
+static char owner[8];                   // the mark under the name being looked at
+static uint8_t nStatus = 0;             // status messages heard there: more than the kept one = a live unit
+static uint16_t nFound = 0;
+static String oldN;                     // the name being cleared up
+static const char *const KINDS[] = {"cmd2/#", "cmd/#", "config/#", "state/#", "msg/#"};   // cmd2 first: Node-RED answers to it
+
+static const char *under(const String &name, const char *sub) {
+  static char t[112];
+  snprintf(t, sizeof t, "%s/%s/%s", S.prefix.c_str(), name.c_str(), sub);
+  return t;
+}
+static void clearTopic(const char *t) { client.publish(t, (const uint8_t *)"", 0, true); }
+
+static void go(Step s) {
+  step = s; stepAt = heardAt = millis();
+  synced = false;
+  char n[8]; utoa(++syncNo, n, 10);
+  client.publish(devTopic("sync"), n, false);
+}
+
+static bool isOurs() { return !S.name.length() || !strcmp(owner, settings::mac4()); }   // the device ID is always ours
+
+// A message during a rename. True: it was for that, not for the fan.
+static bool onRename(const char *t, const byte *payload, unsigned int len) {
+  if (!strcmp(t, devTopic("sync"))) {
+    if (len && len < 8) { char n[8] = ""; memcpy(n, payload, len); if (atoi(n) == syncNo) synced = true; }
+    return true;
+  }
+  const bool looking = step == Step::Look || step == Step::LookLive;
+  if (!looking && step != Step::Owner && step != Step::Sweep) return false;
+  const String name = looking ? String(settings::topicName()) : oldN;
+  const char *rest = after(t, name.c_str());
+  if (!rest) return false;
+  if (!len) return true;
+  if (!strcmp(rest, "owner")) {
+    memset(owner, 0, sizeof owner);
+    memcpy(owner, payload, len < sizeof owner ? len : sizeof owner - 1);
+  } else if (looking) {
+    if (!strcmp(rest, "msg/msg")) nStatus++; else nFound++;
+  } else if (step == Step::Sweep) {
+    char c[112];                        // t is in the buffer that publishing uses
+    strlcpy(c, t, sizeof c);
+    clearTopic(c);
+    nFound++;
+    heardAt = millis();
+  }
+  return true;
+}
+
+// Connected with a new name: first see what is there already.
+static void look() {
+  owner[0] = 0; nStatus = 0; nFound = 0;
+  for (const char *k : {"owner", "msg/msg", "cmd/#", "cmd2/#", "config/#"}) client.subscribe(topic(k), 0);
+  go(Step::Look);
+}
+
+static void put(const char *sub, float v, uint8_t decimals = 0) {
+  char b[16]; dtostrf(v, 1, decimals, b);
+  client.publish(topic(sub), b, true);
+}
+// This unit's settings and what the fan was told, as the kept commands under the new name.
+static void carryOver() {
+  const fan::State st = fan::state();
+  put("cmd/run", fan::commandedOn());
+  put("cmd/speed", st.speed);
+  put("cmd/pwm", st.pwm);
+  for (const char *k : {"cmd/pwmtype", "cmd/pwmmax", "cmd/ondelay", "cmd/reboot", "cmd/webui"}) clearTopic(topic(k));   // config/... has them
+  put("cmd2/mode", S.mode);
+  put("cmd2/triggertemp", S.trigger, 1);
+  put("cmd2/dryingspdfactor", S.dryFactor);
+  put("cmd2/minspddrying", S.dryMin);
+  put("cmd2/maxspddrying", S.dryMax);
+  put("config/rpin", S.relayPin);
+  put("config/rhigh", S.relayHigh);
+  put("config/ppin", S.pwmPin);
+  put("config/phigh", S.pwmHigh);
+  put("config/pwmtype", S.pwmType);
+  put("config/pwmmax", S.pwmMax);
+  put("config/ondelay", S.onDelay);
+  put("config/resume", S.resume);
+  put("config/kwzero", S.kwZero);
+  put("config/kwdiv", S.kwDiv, 2);
+  put("config/ha", S.ha);
+  client.publish(topic("config/temptopic"), S.tempTopic.c_str(), true);
+  client.publish(topic("config/humtopic"), S.humTopic.c_str(), true);
+}
+
+static String haTopic(const char *id);
+static void startTopics();
+
+// What is under the new name is known: take it into use.
+static void takeOver() {
+  for (const char *k : {"owner", "msg/msg", "cmd/#", "cmd2/#", "config/#"}) client.unsubscribe(topic(k));
+  const uint8_t f = settings::newName();
+  const bool live = !isOurs() && nStatus > 1;
+  if (live) {
+    // Two units with one name: as before, both listen to it. Nothing of the other one's is touched.
+    logf("WARNING: \"%s\" is in use by %s%s: give one of them another name", settings::topicName(), owner[0] ? "unit " : "another unit", owner);
+  } else {
+    // A unit that had no name takes the settings of the one it replaces; one that had a name keeps its own.
+    if ((f & settings::NN_CARRY) || !(f & settings::NN_UNNAMED) || (!nFound && !owner[0])) {
+      settings::setNewName(f | settings::NN_CARRY);
+      carryOver();
+      logf("settings written to %s/%s/...", S.prefix.c_str(), settings::topicName());
+    } else logf("taking over the settings under %s/%s/...", S.prefix.c_str(), settings::topicName());
+    if (!isOurs() && settings::validId(owner)) {
+      // The unit that had the name is gone: its own entries go too. Should it come back, it makes them again.
+      logf("replaces unit %s, which is off", owner);
+      const String d = String("dev/") + owner;
+      clearTopic(under(d, "name"));
+      clearTopic(under(d, "info"));
+      clearTopic(haTopic(owner).c_str());
+    }
+    pubOwner();
+  }
+  startTopics();
+  if (live) wantOwner = false;
+  go(Step::Settle);
+}
+
+static void endSweep() { for (const char *k : KINDS) client.unsubscribe(under(oldN, k)); }
+
+static void renameLoop() {
+  const uint32_t age = millis() - stepAt;
+  if (step != Step::Idle && !synced && age > SYNC_MS) {
+    logf("the broker didn't answer: the new name's clean-up goes on later");
+    if (step == Step::Sweep) endSweep();
+    step = Step::Idle; failedAt = millis() | 1;
+    if (wantTopics) startTopics();
+    return;
+  }
+  switch (step) {
+    case Step::Look:
+      if (!synced) return;
+      if (isOurs() || !nStatus) { takeOver(); return; }
+      step = Step::LookLive; stepAt = millis();              // another unit was here: is it still on?
+      return;
+    case Step::LookLive:
+      if (nStatus > 1 || age > LIVE_MS) takeOver();
+      return;
+    case Step::Settle:
+      if (synced) { settings::setNewName(0); step = Step::Idle; }
+      return;
+    case Step::Idle: {
+      if (wantTopics || catchingUp() || wantAnnounce || (failedAt && millis() - failedAt < RETRY_RENAME_MS)) return;
+      failedAt = 0;
+      if (settings::newName()) { reconnect(); return; }      // not in use as it should be yet: from the start
+      oldN = settings::oldName();
+      if (!oldN.length()) return;
+      if (oldN == settings::topicName()) { settings::forgetOldName(oldN); return; }
+      owner[0] = 0; nFound = 0;
+      client.subscribe(under(oldN, "owner"), 0);
+      go(Step::Owner);
+      return;
+    }
+    case Step::Owner:
+      if (!synced) return;
+      client.unsubscribe(under(oldN, "owner"));
+      // Only what is surely this unit's: marked so, or under its own device ID. The mark goes last,
+      // so with none there is nothing left to do.
+      if (oldN != settings::deviceId() && strcmp(owner, settings::mac4())) {
+        if (owner[0]) logf("old name \"%s\" belongs to unit %s now: left alone", oldN.c_str(), owner);
+        settings::forgetOldName(oldN);
+        step = Step::Idle;
+        return;
+      }
+      clearTopic(under(oldN, "cmd2/mode"));
+      clearTopic(under(oldN, "state/config"));               // may be longer than this unit can receive
+      for (const char *k : KINDS) client.subscribe(under(oldN, k), 0);
+      go(Step::Sweep);
+      return;
+    case Step::Sweep:
+      // Until nothing has come for a while: others may still answer to what was cleared.
+      if (synced && millis() - heardAt > QUIET_MS) {
+        endSweep();
+        clearTopic(under(oldN, "owner"));
+        go(Step::Last);
+      } else if (age > SWEEP_MAX_MS) {
+        logf("something keeps writing to %s/%s/...: not cleared up", S.prefix.c_str(), oldN.c_str());
+        endSweep();
+        step = Step::Idle; failedAt = millis() | 1;
+      }
+      return;
+    case Step::Last:
+      if (!synced) return;
+      logf("old name \"%s\" cleared up: %u messages removed", oldN.c_str(), (unsigned)nFound);
+      settings::forgetOldName(oldN);
+      step = Step::Idle;
+      return;
+    default: return;
+  }
+}
+
 static void startTopics() {
   wantTopics = false;
+  connectedAt = millis();                                    // what the broker kept comes from here on
+  wantOwner = S.name.length() > 0;
   client.subscribe(topic("cmd/#"), 1);
   client.subscribe(topic("config/#"), 1);
   if (S.name.length()) client.subscribe(topic("owner"), 1);
@@ -332,11 +551,13 @@ static void connectNow() {
     Serial.print("connected");
     logf("connected to %s as %s, topics %s/%s/...", S.host.c_str(), settings::deviceId(), S.prefix.c_str(), settings::topicName());
     lastRc = 0; ever = true; downSince = 0;
-    if (wantNamePub) {           // the page's name first, so the broker's retained one agrees
+    step = Step::Idle; failedAt = 0;
+    if (wantNamePub || (settings::newName() & settings::NN_PAGE)) {   // the page's name first, so the broker's retained one agrees
       wantNamePub = false;
       client.publish(devTopic("name"), S.name.c_str(), true);
     }
     client.subscribe(devTopic("name"), 1);
+    client.subscribe(devTopic("sync"), 0);
     connectedAt = millis();
     up = true;
     wantAnnounce = true;
@@ -344,7 +565,8 @@ static void connectNow() {
     // under the device ID (from before it was named) can't start a fan that has a name by now,
     // and nothing about this fan is left behind under that ID.
     wantTopics = true;
-    if (S.name.length()) startTopics();
+    if (settings::newName()) look();
+    else if (S.name.length()) startTopics();
     lastStatus = millis();
   } else {
     lastRc = client.state() ? client.state() : -1;
@@ -419,7 +641,11 @@ void loop() {
   if (up) {
     client.loop();                        // one message at a time; all the broker kept come at once
     for (uint8_t i = 0; i < 8 && wifiClient.available() && !wantReconnect && client.connected(); i++) client.loop();
-    if (wantTopics && !wantReconnect && millis() - connectedAt >= NAME_WAIT_MS) startTopics();
+    if (!wantReconnect && client.connected()) {
+      if (wantTopics && step == Step::Idle && millis() - connectedAt >= NAME_WAIT_MS) startTopics();
+      if (wantOwner && !catchingUp()) { wantOwner = false; pubOwner(); }
+      renameLoop();
+    }
     if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in
     if (nWaiting && !wantTopics) {
       Waiting w[sizeof waiting / sizeof waiting[0]];

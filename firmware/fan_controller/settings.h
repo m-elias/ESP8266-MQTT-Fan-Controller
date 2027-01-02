@@ -47,7 +47,19 @@ const char *deviceId();
 const char *mac4();
 // The name in the topics: the friendly name, or the device ID until it has one.
 const char *topicName();
-bool setName(const String &name);   // "" clears it; false if not a valid name. Saved.
+bool setName(const String &name, bool byPage = false);   // "" clears it; false if not a valid name. Saved.
+
+// What a rename still has to do on the broker, kept in flash until it is done (mqtt.cpp).
+enum NewName : uint8_t {
+  NN_NEW = 1,        // the name in use is new: its topics have yet to be taken into use
+  NN_UNNAMED = 2,    // ... and the unit had no name before
+  NN_PAGE = 4,       // ... it was set on the page: the broker has yet to hear it
+  NN_CARRY = 8,      // ... the unit's settings are being written there
+};
+uint8_t newName();
+void setNewName(uint8_t flags);     // 0 = done
+String oldName();                   // a former name (or the device ID) whose messages are still on the broker, or ""
+void forgetOldName(const String &name);
 bool brokerOverridden();            // the page saved its own broker
 void brokerDefaults();              // back to the built-in broker (saved)
 

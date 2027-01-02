@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# Tries giving a fan another name against a real broker (mosquitto), with the firmware's own MQTT code
+# (board_main.cpp), also with the power going at every single write in between.
+#   python3 rename_test.py [folder for the build]      needs g++, mosquitto and mosquitto_pub/_sub
+# SPDX-License-Identifier: GPL-3.0-or-later
+import os, shutil, socket, subprocess, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()
+SPEED = 10
+boards = []
+
+
+class Broker:
+    def __init__(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+        self.dir = tempfile.mkdtemp()
+        conf = self.dir + "/m.conf"
+        open(conf, "w").write(f"listener {self.port} 127.0.0.1\nallow_anonymous true\n")
+        self.p = subprocess.Popen(["mosquitto", "-c", conf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try: socket.create_connection(("127.0.0.1", self.port), 1).close(); break
+            except OSError: time.sleep(.02)
+
+    def put(self, topic, v, retain=True):
+        a = ["mosquitto_pub", "-p", str(self.port), "-t", topic] + (["-r"] if retain else [])
+        subprocess.run(a + (["-n"] if v == "" else ["-m", str(v)]), check=True)
+
+    def kept(self):
+        r = subprocess.run(["mosquitto_sub", "-p", str(self.port), "-t", "#", "--retained-only", "-W", "1", "-F", "%t\t%x"],
+                           capture_output=True, text=True).stdout
+        return {t: bytes.fromhex(x).decode() for t, x in (l.split("\t") for l in r.splitlines())}
+
+    def close(self): self.p.terminate(); self.p.wait(); shutil.rmtree(self.dir)
+
+
+class Board:
+    def __init__(self, broker, mac, flash=None):
+        self.flash = flash or tempfile.mkdtemp(dir=broker.dir)
+        self.lines = []
+        self.p = subprocess.Popen([OUT + "/board"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+                                  env=dict(os.environ, MAC4=mac, FLASH=self.flash, PORT=str(broker.port), SPEED=str(SPEED)))
+        self.t = threading.Thread(target=lambda: self.lines.extend(l.strip() for l in self.p.stdout), daemon=True)
+        self.t.start(); boards.append(self)
+
+    def say(self, s):
+        try: self.p.stdin.write(s + "\n")
+        except (BrokenPipeError, OSError): pass
+
+    def notes_left(self): return [f for f in ("fan.newname", "fan.oldnames") if os.path.exists(self.flash + "/" + f)]
+
+    def wait(self, text, secs=6):
+        end = time.time() + secs
+        while time.time() < end:
+            if any(text in l for l in self.lines): return True
+            if self.p.poll() is not None: self.t.join(1); return any(text in l for l in self.lines)
+            time.sleep(.01)
+        return False
+
+    def off(self): self.p.kill(); self.p.wait(); self.t.join(1); return self.flash
+
+
+def under(kept, name): return {t: v for t, v in kept.items() if t.startswith(f"farm/fans/{name}/")}
+def check(ok, what, *more):
+    if not ok: raise AssertionError(f"{what}: {more}")
+def done(b): check(b.wait("cleared up"), "not cleared up", b.lines)
+
+
+def new_board(b, cut=0):
+    """A brand-new board, used a while as fan-3b02, then named from Home Assistant."""
+    x = Board(b, "3b02"); check(x.wait("announced"), "no start", x.lines)
+    for t, v in (("config/ondelay", 33), ("config/pwmmax", 444), ("cmd2/triggertemp", 7.5), ("cmd/speed", 50), ("cmd/run", 1), ("config/kwdiv", 12.25)):
+        b.put("farm/fans/fan-3b02/" + t, v)
+    check(x.wait("FAN ON"), "not on", x.lines)
+    if cut: x.say(f"cut {cut}")
+    b.put("farm/fans/dev/3b02/name", "bin1")
+    return x, "fan-3b02", "bin1"
+
+def named_board(b, cut=0):
+    """A board with a name gets another one on its page; an earlier fan's messages are still under that one."""
+    for t, v in (("cmd/run", 0), ("cmd/speed", 5), ("config/rpin", 4), ("cmd/pwmmax", 1), ("config/ondelay", 99)): b.put("farm/fans/bin1/" + t, v)
+    x = Board(b, "3b02"); x.say("page bin0"); check(x.wait("announced"), "no start", x.lines)
+    done(x); x.lines.clear()
+    for t, v in (("config/ondelay", 33), ("config/pwmmax", 444), ("cmd2/triggertemp", 7.5), ("cmd/speed", 50), ("cmd/run", 1), ("config/kwdiv", 12.25)):
+        b.put("farm/fans/bin0/" + t, v)
+    check(x.wait("FAN ON"), "not on", x.lines)
+    if cut: x.say(f"cut {cut}")
+    x.say("page bin1")
+    return x, "bin0", "bin1"
+
+def settled(b, x, old, new):
+    k = b.kept()
+    check(not under(k, old), "left under the old name", under(k, old))
+    check(not x.notes_left(), "notes left in flash", x.notes_left())
+    want = {"cmd/run": "1", "cmd/speed": "50", "cmd/pwm": "222", "config/ondelay": "33", "config/pwmmax": "444", "cmd2/triggertemp": "7.5",
+            "config/kwdiv": "12.25", "config/rpin": "12", "state/run": "1", "state/speed": "50", "owner": "3b02"}
+    got = under(k, new)
+    for t, v in want.items(): check(got.get(f"farm/fans/{new}/{t}") == v, t, got.get(f"farm/fans/{new}/{t}"), v)
+    check("cmd/pwmmax" not in got and not any(t.endswith("/sync") for t in k), "extras", got)
+    check(f"farm/fans/{new}/" in k["homeassistant/device/farmfan_3b02/config"], "Home Assistant")
+    check(f'"name":"{new}"' in k["farm/fans/dev/3b02/info"], "info")
+    check("FAN OFF" not in x.lines and "RESTART" not in x.lines, "the fan was touched", x.lines)
+
+def rename(how, cut=0):
+    b = Broker()
+    try:
+        x, old, new = how(b, cut)
+        if cut:
+            if not x.wait("CUT", 2.5): return None          # the rename has fewer writes than this
+            seen = x.lines; f = x.off(); x = Board(b, "3b02", f)
+            check(x.wait("announced"), "no restart", x.lines)
+            end = time.time() + 6
+            while time.time() < end and (x.notes_left() or not any("topics farm/fans/" + new in l for l in x.lines)): time.sleep(.02)
+            time.sleep(.3)
+            x.lines += seen
+        else: done(x); time.sleep(.1)
+        try: settled(b, x, old, new)
+        except AssertionError as e: raise AssertionError(f"{x.lines} {e}")
+        finally: x.off()
+        return True
+    finally: b.close()
+
+def other_cases():
+    b = Broker()
+    try:
+        # A board fails; a new one gets its name and carries on with its settings.
+        a = Board(b, "aaaa"); a.say("page bin5"); done(a)
+        b.put("farm/fans/bin5/config/ondelay", 44); b.put("farm/fans/bin5/cmd/run", 1); b.put("farm/fans/bin5/cmd/speed", 60)
+        check(a.wait("FAN ON"), "a")
+        fa = a.off(); time.sleep(.2)
+        n = Board(b, "bbbb"); n.wait("announced"); b.put("farm/fans/dev/bbbb/name", "bin5"); done(n); time.sleep(.1)
+        k = b.kept(); g = under(k, "bin5")
+        check(g["farm/fans/bin5/config/ondelay"] == "44" and g["farm/fans/bin5/state/ondelay"] == "44" and g["farm/fans/bin5/owner"] == "bbbb", "takes over", g)
+        check("FAN ON" in n.lines, "runs on", n.lines)
+        check(not any("aaaa" in t for t in k) and not under(k, "fan-bbbb"), "the old unit's entries", k)
+        # A third one is given that name by mistake: nothing of the live fan's changes, now or when it is corrected.
+        c = Board(b, "cccc"); c.say("page bin8"); done(c); c.lines.clear()
+        c.say("page bin5"); check(c.wait("is in use by unit bbbb"), "no warning", c.lines); done(c)
+        c.lines.clear(); c.say("page bin9"); check(c.wait("belongs to unit bbbb"), "c", c.lines); time.sleep(.1)
+        k = b.kept(); g2 = under(k, "bin5")
+        check(g2["farm/fans/bin5/owner"] == "bbbb" and g2["farm/fans/bin5/cmd/run"] == "1" and g2["farm/fans/bin5/cmd/speed"] == "60", "the live fan's", g2)
+        check("FAN OFF" not in n.lines and not under(k, "bin8") and under(k, "bin9"), "live fan touched", n.lines)
+        c.off()
+        # The failed one comes back, still with the name: it leaves the other one's mark alone.
+        a = Board(b, "aaaa", fa); check(a.wait("is also used by unit bbbb"), "a back", a.lines); a.wait("announced"); time.sleep(.2)
+        check(b.kept()["farm/fans/bin5/owner"] == "bbbb", "mark"); a.off()
+        n.off()
+        # Named on its page twice without a broker: only the last name is used, and all before it are cleared.
+        d = Board(b, "dddd"); d.say("page bin6"); done(d); b2port = d.off()
+        d = Board(type("B", (), {"dir": b.dir, "port": 1}), "dddd", b2port); d.say("page bin7"); time.sleep(.2); d.say("page bin10"); time.sleep(.2); d.off()
+        d = Board(b, "dddd", b2port); done(d); time.sleep(.8); k = b.kept()
+        check(not under(k, "bin6") and not under(k, "bin7") and under(k, "bin10") and not d.notes_left() and k["farm/fans/dev/dddd/name"] == "bin10", "twice", d.lines)
+        # The old sketch's topics have no mark: a new board without a name takes them over once that one is off.
+        for t, v in (("cmd/run", 0), ("cmd/speed", 20), ("msg/msg", "Not connected!")): b.put("farm/fans/bin11/" + t, v)
+        e = Board(b, "eeee"); e.wait("announced"); b.put("farm/fans/dev/eeee/name", "bin11"); done(e); time.sleep(.1)
+        check(under(b.kept(), "bin11")["farm/fans/bin11/state/speed"] == "20", "old sketch", e.lines); e.off(); d.off()
+    finally: b.close()
+
+def with_node_red():
+    """Something that answers a cleared setting by writing under the old name again, as Node-RED does."""
+    b = Broker()
+    try:
+        x, old, new = new_board(b)
+        s = subprocess.Popen(["mosquitto_sub", "-p", str(b.port), "-t", "farm/fans/fan-3b02/cmd2/+", "-R", "-F", "%t\t%l"], stdout=subprocess.PIPE, text=True)
+        def echo():
+            for l in s.stdout:
+                t, n = l.split("\t")
+                if int(n) == 0: b.put(t.replace("cmd2", "state"), "0"); b.put("farm/fans/fan-3b02/cmd/run", "0")
+        threading.Thread(target=echo, daemon=True).start()
+        done(x); time.sleep(.2); s.kill(); settled(b, x, old, new); x.off()
+    finally: b.close()
+
+
+subprocess.run([HERE + "/build.sh", OUT], check=True)
+fails = 0
+def run(name, f):
+    global fails
+    try: r = f()
+    except Exception as e: fails += 1; print(f"FAILED {name}: {e}"); return False
+    return r
+with ThreadPoolExecutor(8) as ex:
+    jobs = {"new board": lambda: rename(new_board), "named board": lambda: rename(named_board), "other cases": other_cases, "answers under the old name": with_node_red}
+    for n, r in [(n, ex.submit(run, n, f)) for n, f in jobs.items()]: r.result(); print("done:", n)
+    for how in (new_board, named_board):
+        rs = [ex.submit(run, f"{how.__name__}, power cut at write {c}", lambda c=c: rename(how, c)) for c in range(1, int(os.environ.get("CUTS", 130)))]
+        print(f"{how.__name__}: {sum(r.result() is True for r in rs)} power cuts at different points survived")
+for x in boards: x.p.kill()
+print("FAILED" if fails else "ok"); sys.exit(1 if fails else 0)

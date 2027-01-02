@@ -21,6 +21,9 @@
 #define WEBUI_TABS "[['/','Status','Status']]"
 #define WEBUI_APP_NAMESPACES "fan", "fanst"
 #define WEBUI_HOMESCREEN 0
+// Taking turns is for the shared pages, which load several files at once. It is the core's own server that
+// gives a turn back, so with web.cpp's server each page held one for 10 s and the third load in that time stalled.
+#define WEBUI_MAX_SENDING 0
 #define WEBUI_LOG_LINES 16                         // the plain page shows them all
 #define WEBUI_DEFAULT_SSID FAN_WIFI_SSID           // used until the page saves another network
 #define WEBUI_DEFAULT_PASS FAN_WIFI_PASS

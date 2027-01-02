@@ -1,5 +1,6 @@
-// MQTT fan controller: its one plain web page. Inline style, no scripts, nothing that refreshes by
-// itself: one request per page load, which is what keeps the ESP8266's memory free.
+// MQTT fan controller: its one plain web page (the rules: "The plain page" in src/webui/DESIGN.md).
+// Inline style, nothing that refreshes by itself: one request per page load, which is what keeps
+// the ESP8266's memory free.
 // The network, sign-in, firmware updates and log come from the shared core (src/webui); its own
 // pages and routes aren't used.
 //
@@ -297,7 +298,7 @@ static void addRoutes() {
     if (!admin(r)) { webui::redirect(r, "/"); return; }
     String n = arg(r, "name");
     if (n == settings::deviceId()) n = "";
-    if (!settings::setName(n)) note("Name: letters, numbers, - and _ (up to 23).", true);
+    if (!settings::setName(n, true)) note("Name: letters, numbers, - and _ (up to 23).", true);
     else { note(n.length() ? "Name saved: topics " + S.prefix + "/" + n + "/..." : String("Name cleared: the device ID is used.")); mqtt::nameChanged(); }
     webui::redirect(r, "/");
   });

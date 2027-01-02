@@ -33,9 +33,44 @@ const char *deviceId() {
 }
 const char *topicName() { return S.name.length() ? S.name.c_str() : deviceId(); }
 
-bool setName(const String &name) {
+static uint8_t s_new = 0;
+static String s_old;                // former names, comma after each
+uint8_t newName() { return s_new; }
+void setNewName(uint8_t f) {
+  if (f == s_new) return;
+  s_new = f;
+  Preferences p;
+  p.begin("fan", false);
+  if (f) p.putUChar("newname", f); else p.remove("newname");
+  p.end();
+}
+String oldName() { return s_old.substring(0, s_old.indexOf(',')); }
+static void saveOld() {
+  Preferences p;
+  p.begin("fan", false);
+  if (s_old.length()) p.putString("oldnames", s_old); else p.remove("oldnames");
+  p.end();
+}
+static bool dropOld(const String &name) {
+  const String all = "," + s_old, one = "," + name + ",";
+  const int at = all.indexOf(one);
+  if (at < 0) return false;
+  s_old = s_old.substring(0, at) + s_old.substring(at + name.length() + 1);
+  return true;
+}
+void forgetOldName(const String &name) { if (dropOld(name)) saveOld(); }
+
+bool setName(const String &name, bool byPage) {
   if (name.length() && !validId(name)) return false;
   if (name == S.name) return true;
+  // First the notes, then the name: a power cut in between leaves a note about the name still
+  // in use, which does no harm.
+  const String was = topicName(), now = name.length() ? name : String(deviceId());
+  dropOld(was);
+  dropOld(now);
+  if (s_old.length() < 120) s_old += was + ",";
+  saveOld();
+  setNewName(NN_NEW | (byPage ? NN_PAGE : 0) | (s_new ? s_new & NN_UNNAMED : S.name.length() ? 0 : NN_UNNAMED));
   S.name = name;
   Preferences p;
   p.begin("fan", false);
@@ -64,6 +99,8 @@ void begin() {
   S.name      = p.getString("name", "");
   if (!S.name.length()) { const String old = p.getString("id", ""); if (old.length() && old != deviceId()) S.name = old; }
   if (S.name.length() && !validId(S.name)) S.name = "";
+  s_new = p.getUChar("newname", 0);
+  s_old = p.getString("oldnames", "");
   s_brokerSaved = p.isKey("host");
   S.host      = p.getString("host", FAN_MQTT_HOST);
   S.port      = p.getUShort("port", FAN_MQTT_PORT);

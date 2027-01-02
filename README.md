@@ -31,6 +31,14 @@ client ID and `fan-3b02.local`. It announces itself (retained) on `farm/fans/dev
 its name, retained, to `farm/fans/dev/3b02/name` (e.g. `barn-east`) and it uses `farm/fans/barn-east/...`
 from then on (saved in flash; no restart). Two units given one name log a warning.
 
+A new name leaves nothing behind. The unit writes its settings and the fan's run and speed commands under the new name,
+then removes every retained message under the old one (also the device ID's, for a unit's first name); the fan itself
+is not touched. A unit without a name that gets one already in use on the broker (a replaced board) takes over
+the settings kept there instead, and removes the old unit's `dev/<mac>` entries and Home Assistant device.
+What is still to do is kept in flash, so after a power cut it goes on at the next connection. It only removes topics
+whose retained `owner` is the unit itself, and if the new name is in use by a unit that is on, it writes nothing there
+but its state, and warns. `make -C tests/host rename` tries all this against a test broker.
+
 ## MQTT topics
 `farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
@@ -49,7 +57,7 @@ against the mode puts it on manual, so a stop stays a stop.
 ## Home Assistant
 Each fan announces itself (MQTT discovery), so it appears there by itself about 5 seconds after it connects. Home Assistant must use the same broker. It knows a unit by the end of its MAC: "Name in topics" on
 the device's page gives it its name (the same retained `dev/<3b02>/name`) and it stays the same device. A replacement
-board is a new device there; give it the old one's name and it takes over its topics. The pins are there too, disabled until
+board is a new device there; switch the old board off, give the new one its name, and it takes over its topics and settings. The pins are there too, disabled until
 switched on. `config/ha` = `0` takes the fan out of Home Assistant.
 
 ### Dashboard that lists the fans by itself

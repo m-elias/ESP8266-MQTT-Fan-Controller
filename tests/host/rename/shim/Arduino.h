@@ -1,0 +1,76 @@
+// Just enough of Arduino to run the fan controller's MQTT code on a computer (rename_test.py).
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+typedef uint8_t byte;
+typedef bool boolean;
+#define PROGMEM
+#define PSTR(s) s
+#define F(s) s
+typedef char __FlashStringHelper;
+#define pgm_read_byte_near(p) (*(const uint8_t *)(p))
+#define HIGH 1
+#define LOW 0
+template <class T, class A, class B> T constrain(T v, A a, B b) { return v < (T)a ? (T)a : v > (T)b ? (T)b : v; }
+uint32_t millis();
+void delay(uint32_t ms);
+inline void yield() {}
+inline size_t lcpy(char *d, const char *s, size_t n) { snprintf(d, n, "%s", s); return strlen(s); }
+#define strlcpy lcpy
+inline char *itoa(long v, char *b, int) { sprintf(b, "%ld", v); return b; }
+inline char *utoa(unsigned v, char *b, int) { sprintf(b, "%u", v); return b; }
+inline char *dtostrf(double v, int w, int p, char *b) { sprintf(b, "%*.*f", w, p, v); return b; }
+
+struct String : std::string {
+  String() {}
+  String(const char *s) : std::string(s ? s : "") {}
+  String(const std::string &s) : std::string(s) {}
+  explicit String(char c) : std::string(1, c) {}
+  explicit String(int v) : std::string(std::to_string(v)) {}
+  explicit String(float v, int d) { char b[32]; snprintf(b, sizeof b, "%.*f", d, v); assign(b); }
+  int indexOf(const String &s) const { return (int)find(s); }
+  int indexOf(char c) const { return (int)find(c); }
+  String substring(int a) const { return substring(a, (int)length()); }
+  String substring(int a, int b) const {             // as on the board: limits out of range are cut, -1 = the end
+    unsigned l = (unsigned)a, r = (unsigned)b, n = length();
+    if (l > r) std::swap(l, r);
+    if (l >= n) return String();
+    return String(std::string::substr(l, std::min(r, n) - l));
+  }
+  void trim() {
+    while (length() && isspace((unsigned char)back())) pop_back();
+    while (length() && isspace((unsigned char)front())) erase(0, 1);
+  }
+};
+inline String operator+(const String &a, const String &b) { String r = a; r.append(b); return r; }
+inline String operator+(const String &a, const char *b) { String r = a; r.append(b); return r; }
+inline String operator+(const char *a, const String &b) { String r = a; r.append(b); return r; }
+
+struct Print {
+  virtual ~Print() {}
+  virtual size_t write(uint8_t) = 0;
+  virtual size_t write(const uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) write(p[i]); return n; }
+  virtual void flush() {}
+  size_t print(const char *s) { return write((const uint8_t *)s, strlen(s)); }
+  size_t print(const String &s) { return print(s.c_str()); }
+  size_t print(char c) { return write((uint8_t)c); }
+  size_t print(int v) { return print(std::to_string(v).c_str()); }
+  size_t printf(const char *f, ...) {
+    char b[2000]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a);
+    return print(b);
+  }
+  template <class... A> size_t printf_P(const char *f, A... a) { return printf(f, a...); }
+};
+struct Stream : Print { virtual int available() = 0; virtual int read() = 0; virtual int peek() = 0; };
+struct SerialShim : Print { size_t write(uint8_t) override { return 1; } using Print::write; };
+extern SerialShim Serial;
+struct EspShim { uint32_t getChipId(); };
+extern EspShim ESP;
