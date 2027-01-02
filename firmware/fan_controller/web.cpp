@@ -216,8 +216,9 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
              "k.textContent=w.ssid+' ('+w.rssi+' dBm)';k.onclick=function(){document.getElementById('ssid').value=w.ssid};l.appendChild(k)})};"
              "x.onerror=x.ontimeout=function(){if(++n<20)setTimeout(ask,1500);else say('No answer. Try again.')};x.send()}"
              "b.onclick=function(){n=0;say('Scanning...');b.disabled=true;ask()}})()</script>");
-      if (strlen(FAN_WIFI_SSID) && net::savedSsid() != FAN_WIFI_SSID) {
-        o += F("<form method=post action=/wifi><input type=hidden name=builtin value=1><button class=alt>Use the built-in network (");
+      // Also when the saved network has the built-in name: its saved password can be a mistyped one.
+      if (strlen(FAN_WIFI_SSID)) {
+        o += F("<form method=post action=/wifi><input type=hidden name=builtin value=1><button class=alt>Use the built-in network and password (");
         o += esc(FAN_WIFI_SSID);
         o += F(")</button></form>");
       }
