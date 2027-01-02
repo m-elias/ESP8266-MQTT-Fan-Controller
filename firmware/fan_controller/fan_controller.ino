@@ -38,6 +38,17 @@ void setup() {
   health::begin();
 }
 
+#ifdef FAN_WIFI_BENCH
+#include "wifi_bench.h"
+void loop() {
+  using namespace bench;
+  if (!(off & NO_CORE)) webui::loop();
+  if (!(off & NO_APP)) { mqtt::loop(); automode::loop(); fan::loop(); web::loop(); health::loop(); }
+  if (!(off & NO_ADC) && millis() - powerAt >= 2000) { powerAt = millis(); mqtt::setPowerReading(analogRead(A0)); }
+  bench::loop();
+  delay(off & SLOW ? 20 : 2);
+}
+#else
 void loop() {
   webui::loop();
   mqtt::loop();
@@ -48,3 +59,4 @@ void loop() {
   if (millis() - powerAt >= 2000) { powerAt = millis(); mqtt::setPowerReading(analogRead(A0)); }
   delay(2);
 }
+#endif
