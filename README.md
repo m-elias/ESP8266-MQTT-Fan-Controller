@@ -42,9 +42,9 @@ but its state, and warns. `make -C tests/host rename` tries all this, and the in
 ## MQTT topics
 `farm/fans/<name>/cmd/{run,speed,pwm,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
-`.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`).
+`.../state/{kw,rssi,inverter}`, `.../msg/{msg,id}` (will: `Not connected!`).
 The old sketch's `farm/fans/allfans/...` topics are ignored.
-Fan settings, retained: `.../config/{wiring,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (`wiring`: below).
+Fan settings, retained: `.../config/{wiring,nocontact,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (`wiring`: below).
 `.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained.
 
 ## Inverter connection (`config/wiring`)
@@ -56,12 +56,35 @@ One choice, in Home Assistant, on the web page or over MQTT, sets the pins, thei
 | 1 | D6, on when High | D7, pulses | 600 (1200 Hz, 60 Hz at the inverter) |
 | 2 | D6, on when High | D7, analog (PWM) | 1023 |
 | 3 | D5, on when **Low** | D6, pulses | 600 |
+| 4 | Modbus over RS485, below | | 1023 (the inverter's maximum frequency) |
 
 Until one is chosen every pin stays an input and run commands do nothing. A change is refused while the fan runs or waits to start.
 Otherwise the board restarts with the new one, always stopped and on manual: what the broker kept for the old one is replaced, so a change
 never starts a fan. The choice belongs to the board: one kept on the broker is only taken by a board that has none
 (a replacement, which then also comes up stopped). A board from before test-30 keeps the pins it had set, if they are in this list.
 New ones go at the end of `wiring.h`.
+
+### Modbus: CNWeiken WK600D, ZUKED HE100/200
+Not yet run on a real inverter. A 3.3 V RS485 module (MAX3485 or alike, with DE/RE pins or automatic direction):
+
+| NodeMCU | Module | Inverter |
+|---|---|---|
+| D4 | DI (TXD) | |
+| D7 | RO (RXD) | |
+| D5 | DE and RE together, if it has them | |
+| 3V3, GND | VCC, GND | ground (DCOM / GND) |
+| | A, B | A (A+), B (B-) |
+
+Power the board from its own USB supply, not from the inverter. On the inverter set P0-02 = 2 and P0-03 = 9 (commands and speed over the
+link); its other communication settings stay as from the factory (PD-00 = 5: 9600 baud, PD-02 = 1: address). The USB serial log stops while Modbus is in use; the web page has it.
+
+The inverter itself says whether the fan runs, so a restart or power cut of the board neither stops nor starts it. `config/nocontact`
+("Stop without contact after", 60 s; 10 to 60, 0 = never) makes the inverter stop by itself when the board or the cable fails; the board sets it each time
+the inverter has been off. Losing Wi-Fi or the broker doesn't count: the board keeps talking to it.
+After that stop, and after a power failure at the inverter, the fan starts again once the start delay is over. Stopped with the
+STOP key, or by any other fault, it stays stopped until someone runs it again (at most 3 restarts an hour after undervoltage or lost contact). A STOP pressed while
+the cable is off can't be told from a power failure: **switch the power off before working on a fan.**
+`state/inverter` has `link`, `hz`, `amps`, `volts`, `fault`, `err`; `state/kw` the inverter's power.
 
 ## Automatic modes (`cmd2/mode`)
 0 manual, 1 warming (run while it's warmer outside than the trigger), 2 cooling (run while it's colder), 3 drying (sets

@@ -9,6 +9,7 @@
 #include "settings.h"
 #include "web.h"
 #include "wiring.h"
+#include "inverter.h"
 #include "src/webui/devlog.h"
 #include "src/webui/ota.h"
 #include "src/webui/restarts.h"
@@ -111,6 +112,7 @@ void setPowerReading(int a0) {
   if (nPowers < 6) nPowers++;
 }
 float kw() {
+  if (settings::modbus()) return inverter::status().kw;
   if (S.kwDiv <= 0 || !nPowers) return 0;
   float s = 0;
   for (uint8_t i = 0; i < nPowers; i++) s += powers[i];
@@ -147,7 +149,15 @@ static void pubStatus() {
   pub("msg/msg", msg);
   char a[8]; itoa(power, a, 10);
   pub("state/power", a);
-  if (S.kwDiv > 0) { char k[12]; dtostrf(kw(), 1, 1, k); pub("state/kw", k); }
+  if (S.kwDiv > 0 || settings::modbus()) { char k[12]; dtostrf(kw(), 1, 1, k); pub("state/kw", k); }
+  if (settings::modbus()) {
+    const inverter::Status &v = inverter::status();
+    char j[120], h[12], m[12];
+    dtostrf(v.hz, 1, 1, h); dtostrf(v.amps, 1, 1, m);
+    snprintf(j, sizeof j, "{\"link\":%u,\"hz\":%s,\"amps\":%s,\"volts\":%u,\"fault\":\"%s\",\"err\":%u}",
+             v.link, h, m, (unsigned)v.volts, v.link ? inverter::faultText(v.fault) : "Doesn't answer", v.fault);
+    pub("state/inverter", j);
+  }
   static uint8_t slow = 0;
   if (slow++ % 15 == 0) { itoa(WiFi.RSSI(), a, 10); pub("state/rssi", a); }      // every 30 s
 }
@@ -158,8 +168,8 @@ void pubConfig() {
   char j[200], div[12];
   dtostrf(S.kwDiv, 1, 2, div);
   snprintf(j, sizeof j, "{\"wiring\":%u,\"pwmmax\":%u,"
-                        "\"ondelay\":%u,\"resume\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
-           S.wiring, S.pwmMax, S.onDelay, S.resume, S.kwZero, div, S.ha);
+                        "\"ondelay\":%u,\"resume\":%u,\"nocontact\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
+           S.wiring, S.pwmMax, S.onDelay, S.resume, S.noContact, S.kwZero, div, S.ha);
   client.publish(topic("state/config"), j, true);
 }
 
@@ -252,6 +262,11 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
   for (const char *k : {"rpin", "rhigh", "ppin", "phigh", "pwmtype"})
     if (!strcmp(key, k)) { char c[24]; snprintf(c, sizeof c, "config/%s", k); clearTopic(topic(c)); return; }
   if (!strcmp(key, "resume"))       { if (S.resume != on) { S.resume = on; settings::save(); } pubConfig(); return; }
+  if (!strcmp(key, "nocontact")) {
+    const uint8_t n = v == 0 ? 0 : constrain(v, 10, 60);
+    if (S.noContact != n) { S.noContact = n; settings::save(); inverter::guardChanged(); }
+    pubConfig(); return;
+  }
   if (!strcmp(key, "after"))        return;              // no longer a setting: a kept one from before
   if (!strcmp(key, "ha"))           { if (S.ha != on) { S.ha = on; settings::save(); } wantAnnounce = true; pubConfig(); return; }
   if (!strcmp(key, "kwzero"))       { if (v <= 1023 && S.kwZero != v) { S.kwZero = v; settings::save(); } pubConfig(); return; }
@@ -313,7 +328,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   }
   else if (!strcmp(rest, "cmd/run")) {
     const int run = payload[0] == '0' ? 0 : payload[0] == '1' ? 1 : 2;
-    if (run == 1 && startsFresh()) return;
+    if (run <= 1 && startsFresh()) return;
     if (byHand) automode::runByHand(run);
     fan::cmdRun(run);
   }
@@ -429,6 +444,7 @@ static void carryOver() {
   put("cmd/pwmmax", S.pwmMax);
   put("cmd/ondelay", S.onDelay);
   put("config/resume", S.resume);
+  if (settings::modbus()) put("config/nocontact", S.noContact);
   put("config/kwzero", S.kwZero);
   put("config/kwdiv", S.kwDiv, 2);
   put("config/ha", S.ha);
@@ -642,7 +658,7 @@ static void sendAnnouncement() {
   if (!S.ha) { client.publish(t.c_str(), (const uint8_t *)"", 0, true); return; }   // empty: remove it
   const String ip = WiFi.localIP().toString(), base = S.prefix + "/" + settings::topicName(), dev = S.prefix + "/dev/" + settings::mac4();
   const ha::Info i = {base.c_str(), dev.c_str(), settings::mac4(), settings::topicName(), settings::deviceId(), ip.c_str(),
-                      BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0, !FAN_FIXED_WIRING};
+                      BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0 || settings::modbus(), !FAN_FIXED_WIRING, settings::modbus()};
   const size_t n = publishWritten(t, [&i](Print &o) { ha::write(o, i); });
   // Up to test-22 every fan also announced an "All fans" device; the broker still has it: remove it.
   client.publish(haTopic("allfans").c_str(), (const uint8_t *)"", 0, true);

@@ -107,6 +107,21 @@ void write(Print &o, const Info &i) {
     }
     o.print(F(",\"icon\":\"mdi:connection\",\"entity_category\":\"config\",\"retain\":true}"));
   }
+  if (i.modbus) {
+    number(o, i, first, "nocontact", "Stop without contact after", 0, 60, "1", "s", "config", true);      // 0 = never
+    static const char *const v[][4] = {{"hz", "Output frequency", "Hz", "frequency"}, {"amps", "Motor current", "A", "current"}, {"volts", "Motor voltage", "V", "voltage"}};
+    for (const auto &e : v) {
+      entity(o, i, first, e[0], "sensor", e[1]);
+      topic(o, i, "state_topic", "state/inverter");
+      o.printf_P(PSTR(",\"value_template\":\"{{ value_json.%s }}\",\"unit_of_measurement\":\"%s\",\"device_class\":\"%s\",\"state_class\":\"measurement\"}"), e[0], e[2], e[3]);
+    }
+    entity(o, i, first, "fault", "sensor", "Inverter fault");
+    topic(o, i, "state_topic", "state/inverter");
+    o.print(F(",\"value_template\":\"{{ value_json.fault }}{{ ' (Err%d)' | format(value_json.err) if value_json.link and value_json.err else '' }}\",\"icon\":\"mdi:alert-circle-outline\"}"));
+  } else if (i.hasWiring) {                               // taken out again after another choice
+    o.print(F(",\"nocontact\":{\"platform\":\"number\"}"));
+    for (const char *k : {"hz", "amps", "volts", "fault"}) o.printf_P(PSTR(",\"%s\":{\"platform\":\"sensor\"}"), k);
+  }
   // Up to test-29: an entry with only a platform takes it out of Home Assistant
   if (i.hasSpeed) for (const char *k : {"pwmtype", "rpin", "rhigh", "ppin", "phigh"}) o.printf_P(PSTR(",\"%s\":{\"platform\":\"select\"}"), k);
 

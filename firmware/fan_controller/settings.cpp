@@ -11,11 +11,18 @@ Settings S;
 
 static bool s_newWiring = false;
 bool wired() { return FAN_FIXED_WIRING || S.wiring; }
+bool modbus() { return !FAN_FIXED_WIRING && wiring::LIST[S.wiring].modbus; }
 bool newWiring() { return s_newWiring; }
 void wiringKnown() {
   s_newWiring = false;
   Preferences p;
   p.begin("fan", false); p.remove("wnew"); p.end();
+}
+void keepOwn() {
+  if (s_newWiring) return;
+  s_newWiring = true;
+  Preferences p;
+  p.begin("fan", false); p.putBool("wnew", true); p.end();
 }
 void saveWiring(uint8_t w, bool keepMax) {
   const wiring::Package &k = wiring::LIST[w];
@@ -153,6 +160,7 @@ void begin() {
     S.relayPin = k.runPin; S.relayHigh = k.runHigh; S.pwmPin = k.speedPin; S.pwmType = k.speedType;
   }
   s_newWiring = p.getBool("wnew", false);
+  S.noContact = constrain((int)p.getUChar("nocont", 60), 0, 60);
   S.ha        = p.getBool("ha", true);
   S.mode      = p.getUChar("mode", 0);
   if (S.mode > 3) S.mode = 0;
@@ -174,6 +182,7 @@ void save() {
   p.putUShort("pwmmax", S.pwmMax);
   p.putUChar("ondelay", S.onDelay);
   p.putBool("resume", S.resume);
+  p.putUChar("nocont", S.noContact);
   p.putBool("ha", S.ha);
   p.putUChar("mode", S.mode);
   p.putFloat("trig", S.trigger);

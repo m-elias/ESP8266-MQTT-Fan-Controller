@@ -16,6 +16,7 @@ void outdoorHumidity(float rh);
 
 // Someone switched the fan or set its speed by hand: if that goes against the mode, the mode
 // becomes Manual, so a stop stays a stop.
+void stoppedElsewhere();          // the inverter stopped by itself or at its keypad: no mode may start it again
 void runByHand(int v);
 void speedByHand(int pct);
 

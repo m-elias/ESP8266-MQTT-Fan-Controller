@@ -64,11 +64,13 @@ bool set(const char *what, float v) {
   return true;
 }
 
-static void toManual() {
-  devlog::add("fan", "switched by hand: the mode is now manual");
+static void toManual(const char *why = "switched by hand") {
+  char b[64]; snprintf(b, sizeof b, "%s: the mode is now manual", why);
+  devlog::add("fan", b);
   set("mode", 0);
   mqtt::pub("cmd2/mode", "0");
 }
+void stoppedElsewhere() { if (S.mode == fanlogic::WARMING || S.mode == fanlogic::COOLING) toManual("the inverter stopped"); }
 void runByHand(int v) {
   if ((S.mode == fanlogic::WARMING || S.mode == fanlogic::COOLING) && v <= 1 && (v == 1) != fan::commandedOn()) toManual();
   else if (S.mode == fanlogic::DRYING && v == 0 && fan::commandedOn()) toManual();

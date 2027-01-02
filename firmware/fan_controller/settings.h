@@ -24,6 +24,7 @@ struct Settings {
   float trigger;        // warming / cooling: outdoor temperature, C
   uint8_t dryFactor, dryMin, dryMax;   // drying: speed = drying capacity x factor, within min..max %
   String tempTopic, humTopic;          // where the outdoor readings come from
+  uint8_t noContact;    // Modbus: the inverter stops by itself after this many seconds without the board; 0 = never
   uint16_t kwZero;      // power reading with the fan off
   float kwDiv;          // power reading per kW; 0 = not calibrated, no kW
 };
@@ -41,10 +42,12 @@ void saveLast(uint8_t run, uint8_t speed);
 
 // The inverter connection. A new one is used from the next start; with it the fan is saved as
 // stopped and on manual, and newWiring() stays true until the broker holds that too (mqtt.cpp).
-bool wired();                    // the board knows which pins to drive
+bool wired();                    // the board knows which pins to drive, or that it is Modbus
+bool modbus();
 void saveWiring(uint8_t w, bool keepMax);   // keepMax: pwmMax is already the one for it
 bool newWiring();
 void wiringKnown();
+void keepOwn();                  // the fan was started or stopped at the inverter: the same, until the broker holds it
 
 bool validId(const String &s);   // letters, digits, - and _ (1..23): a name
 

@@ -13,9 +13,10 @@ boards = []
 
 
 class Broker:
-    def __init__(self):
+    def __init__(self, port=0):
         with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+            if not port: s.bind(("127.0.0.1", 0))
+            self.port = port or s.getsockname()[1]
         self.dir = tempfile.mkdtemp()
         conf = self.dir + "/m.conf"
         open(conf, "w").write(f"listener {self.port} 127.0.0.1\nallow_anonymous true\n")
@@ -186,7 +187,7 @@ def wiring_cases():
         x = Board(b, "1111", ondelay=5); check(x.wait("announced"), "no start", x.lines); time.sleep(1)
         check(not any(l.startswith(("PIN", "PWM", "FAN ON")) for l in x.lines), "driven before a choice", x.lines)
         ha = json.loads(b.kept()["homeassistant/device/farmfan_1111/config"])["components"]
-        check(ha["wiring"]["options"][0] == "Not chosen" and len(ha["wiring"]["options"]) == 4 and ha["rpin"] == {"platform": "select"}, "Home Assistant", ha["wiring"])
+        check(ha["wiring"]["options"][0] == "Not chosen" and len(ha["wiring"]["options"]) == 5 and ha["rpin"] == {"platform": "select"}, "Home Assistant", ha["wiring"])
         # Chosen: the kept run command and mode don't count, and the on-when-Low output never goes Low.
         b.put("farm/fans/fan-1111/config/wiring", 3); check(x.wait("RESTART"), "no restart", x.lines)
         time.sleep(2.5); k = kept(x, "fan-1111")
@@ -219,6 +220,75 @@ def wiring_cases():
         k = under(b.kept(), "bin4"); check(k["farm/fans/bin4/cmd/pwmmax"] == "700" and k["farm/fans/bin4/cmd/run"] == "0" and "FAN ON" not in c.lines, "replaced", c.lines, k)
     finally: b.close()
 
+# ---- Modbus: against the pretend inverter (fake_inverter.h) ----
+def modbus(mac, std=0, **more):
+    """A fan over Modbus, running at 50 %."""
+    b = Broker(); name = "farm/fans/fan-" + mac
+    x = Board(b, mac, **{"wiring": 4, "ondelay": 5, "pwmmax": 1023, **more}); x.say(f"inv std {std}")
+    check(x.wait("announced"), "no start", x.lines)
+    b.put(name + "/cmd/speed", 50); b.put(name + "/cmd/run", 1)
+    check(x.wait("INV RUN"), "doesn't run", x.lines); time.sleep(.8)
+    check([l for l in x.lines if l.startswith("INV")] == ["INV SPEED 4995", "INV RUN"], "start", x.lines)
+    x.lines.clear()
+    return b, x, lambda: {t.split("/", 3)[3]: v for t, v in under(b.kept(), "fan-" + mac).items()}
+def inv(x): return [l for l in x.lines if l.startswith("INV") and "SPEED" not in l]
+
+def modbus_plain():
+    b, x, k = modbus("a001")
+    v = json.loads(k()["state/inverter"]); check(v["link"] == 1 and v["hz"] == 30.0 and v["amps"] == 10.4 and v["fault"] == "None" and k()["state/kw"] == "3.5" and k()["state/run"] == "1", "readings", k())
+    ha = json.loads(b.kept()["homeassistant/device/farmfan_a001/config"])["components"]; check("unit_of_measurement" in ha["hz"] and "value_template" in ha["fault"], "ha", ha)
+    b.put("farm/fans/fan-a001/config/wiring", 1); check(x.wait("Stop the fan first"), "change refused", x.lines)
+    x.say("restart"); check(x.wait("carrying on"), "restart", x.lines); time.sleep(.8); check(not inv(x) and k()["state/run"] == "1", "a restart touched it", x.lines)
+    f = x.off(); time.sleep(.3); x = Board(b, "a001", f); check(x.wait("carrying on"), "board power cut", x.lines); time.sleep(.8); check(not inv(x) and k()["state/run"] == "1" and k()["cmd/run"] == "1", "its power cut touched it", x.lines)
+    b.put("farm/fans/fan-a001/cmd/run", 0); check(x.wait("INV STOP told"), "stop", x.lines); time.sleep(.4); check(k()["state/run"] == "0", "stopped", x.lines)
+    x.lines.clear(); x.say("restart"); time.sleep(1.5); check(not inv(x), "a restart started it", x.lines)
+    x.say("inv start"); time.sleep(.6); check(k()["state/run"] == "1" and k()["cmd/run"] == "1", "started at the inverter", k())
+    x.say("inv stop"); check(x.wait("stopped at the inverter"), "STOP key", x.lines); time.sleep(1.5); check(inv(x) == ["INV RUN", "INV STOP key"] and k()["cmd/run"] == "0", "STOP key", x.lines)
+    x.off(); b.close()
+
+def modbus_power():
+    b, x, k = modbus("a002", 1)
+    x.say("inv power 0"); x.say("inv power 1"); check(x.wait("it was off"), "off for a moment", x.lines); x.lines.clear(); check(x.wait("INV RUN"), "goes on", x.lines); time.sleep(.3); x.lines.clear()
+    f = x.off(); i = open(f + "/inverter", "rb").read(); open(f + "/inverter", "wb").write(i[:8] + bytes(4) * 6 + i[32:])      # both lose power
+    x = Board(b, "a002", f); t = time.time()
+    check(x.wait("INV RUN"), "after a power failure", x.lines); check(time.time() - t > .4, "the start delay"); time.sleep(.8); check(k()["state/run"] == "1", "runs"); x.lines.clear()
+    x.say("inv power 0"); time.sleep(.5); check(k()["state/run"] == "1" and json.loads(k()["state/inverter"])["link"] == 0, "off", k())
+    x.say("inv power 1"); check(x.wait("it was off"), "inverter off and on", x.lines); t = time.time(); check(x.wait("INV RUN"), "again", x.lines); check(time.time() - t > .35, "the start delay"); time.sleep(.3)
+    check(any(l.startswith("INV SPEED 4995") for l in x.lines), "the speed again", x.lines); x.off(); b.close()
+
+def modbus_cable():
+    b, x, k = modbus("a003", nocont=10)
+    x.say("inv cable 0"); time.sleep(.6); x.say("inv cable 1"); time.sleep(.4); check(not inv(x), "loose for 6 s", x.lines)
+    x.say("inv cable 0"); check(x.wait("INV STOP no contact"), "guard", x.lines); x.say("inv cable 1"); check(x.wait("INV RUN"), "goes on", x.lines); time.sleep(.5); x.lines.clear()
+    x.say("inv cable 0"); time.sleep(.3); b.put("farm/fans/fan-a003/cmd/run", 0); time.sleep(.2); check(k()["state/run"] == "1", "can't have heard the stop", k())
+    b.put("farm/fans/fan-a003/cmd/run", 1); time.sleep(.1); x.say("inv cable 1"); time.sleep(.5); check(not inv(x) and k()["state/run"] == "1", "stop taken back", x.lines)
+    x.say("inv cable 0"); time.sleep(.3); b.put("farm/fans/fan-a003/cmd/run", 0); time.sleep(.1); x.say("inv cable 1"); check(x.wait("INV STOP told"), "late stop", x.lines); time.sleep(.3); check(k()["state/run"] == "0", "late stop", k())
+    b.put("farm/fans/fan-a003/cmd/run", 1); x.lines.clear(); check(x.wait("INV RUN"), "run", x.lines); time.sleep(.7); f = x.off(); time.sleep(1.2)      # the board dies: the inverter stops
+    x = Board(b, "a003", f); check(x.wait("INV RUN"), "after the board was away", x.lines); check(inv(x) == ["INV STOP no contact", "INV RUN"], "board away", x.lines)
+    x.off(); b.close()
+
+def modbus_broker():
+    b, x, k = modbus("a004"); b.put("farm/fans/fan-a004/cmd2/mode", 1); time.sleep(.1); port = b.port
+    b.p.terminate(); b.p.wait(); check(x.wait("connection to the broker lost"), "lost", x.lines); time.sleep(1); check(not inv(x), "losing the broker touched it", x.lines)
+    x.say("inv stop"); check(x.wait("the mode is now manual"), "mode", x.lines)
+    b2 = Broker(port); b2.put("farm/fans/fan-a004/cmd/run", 1); b2.put("farm/fans/fan-a004/cmd2/mode", 1)
+    check(x.wait("announced"), "back", x.lines); time.sleep(1.5); g = under(b2.kept(), "fan-a004")
+    check(inv(x) == ["INV STOP key"] and g["farm/fans/fan-a004/cmd/run"] == "0" and g["farm/fans/fan-a004/cmd2/mode"] == "0", "a kept run command started it", x.lines, g)
+    b2.put("farm/fans/fan-a004/cmd/run", 1); check(x.wait("INV RUN"), "by hand", x.lines); time.sleep(.3); x.lines.clear()
+    x.say("inv fault 15"); check(x.wait("External fault, Err15"), "fault", x.lines); time.sleep(1.2); check(inv(x) == ["INV STOP fault"], "started on a fault", x.lines)
+    b2.put("farm/fans/fan-a004/cmd/run", 1); check(x.wait("INV RUN"), "reset and run", x.lines); time.sleep(.3); x.lines.clear()
+    for i in range(4): x.say("inv fault 9"); time.sleep(1.5)
+    check(inv(x).count("INV RUN") == 3, "a power dip, three times an hour", x.lines); x.off(); b2.close(); shutil.rmtree(b.dir)
+
+def modbus_choice():
+    b = Broker(); b.put("farm/fans/fan-a005/cmd/run", 1)
+    x = Board(b, "a005", ondelay=5); x.say("inv start"); check(x.wait("announced"), "no start", x.lines)
+    b.put("farm/fans/fan-a005/config/wiring", 4); check(x.wait("carrying on"), "chosen with the inverter running by hand", x.lines); time.sleep(1.2)
+    g = under(b.kept(), "fan-a005"); check(inv(x) == ["INV RUN"] and "SPEED" not in str(x.lines) and g["farm/fans/fan-a005/cmd/run"] == "1" and g["farm/fans/fan-a005/state/run"] == "1", "left alone", x.lines, g); x.off()
+    b.put("farm/fans/fan-a006/cmd/run", 1); y = Board(b, "a006", ondelay=5); check(y.wait("announced"), "no start", y.lines)
+    y.say("wiring 4"); time.sleep(3); g = under(b.kept(), "fan-a006"); check(not inv(y) and not any(l.startswith("PIN 12") for l in y.lines) and g["farm/fans/fan-a006/cmd/run"] == "0", "started by the choice", y.lines, g); y.off(); b.close()
+
+
 def wiring_cut(what, n):
     """The power goes at any write while a connection is chosen, with a run command and a mode kept: never a start."""
     b = Broker()
@@ -242,12 +312,14 @@ def run(name, f):
     except Exception as e: fails += 1; print(f"FAILED {name}: {e}"); return False
     return r
 with ThreadPoolExecutor(8) as ex:
-    jobs = {"new board": lambda: rename(new_board), "named board": lambda: rename(named_board), "other cases": other_cases, "inverter connection": wiring_cases, "answers under the old name": with_node_red}
+    jobs = {"new board": lambda: rename(new_board), "named board": lambda: rename(named_board), "other cases": other_cases, "inverter connection": wiring_cases,
+            "modbus": modbus_plain, "modbus, power": modbus_power, "modbus, cable": modbus_cable, "modbus, broker and faults": modbus_broker, "modbus, chosen": modbus_choice, "answers under the old name": with_node_red}
+    if os.environ.get("ONLY"): jobs = {n: f for n, f in jobs.items() if os.environ["ONLY"] in n}
     for n, r in [(n, ex.submit(run, n, f)) for n, f in jobs.items()]: r.result(); print("done:", n)
-    for how in (new_board, named_board):
+    for how in () if os.environ.get("ONLY") else (new_board, named_board):
         rs = [ex.submit(run, f"{how.__name__}, power cut at write {c}", lambda c=c: rename(how, c)) for c in range(1, int(os.environ.get("CUTS", 130)))]
         print(f"{how.__name__}: {sum(r.result() is True for r in rs)} power cuts at different points survived")
-    for what in ("flashcut", "cut"):
+    for what in () if os.environ.get("ONLY") else ("flashcut", "cut"):
         rs = [ex.submit(run, f"inverter connection, {what} {c}", lambda c=c: wiring_cut(what, c)) for c in range(1, 60)]
         print(f"inverter connection, {what}: {sum(r.result() is True for r in rs)} power cuts at different points survived")
 for x in boards: x.p.kill()

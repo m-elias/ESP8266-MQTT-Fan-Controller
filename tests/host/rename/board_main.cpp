@@ -27,7 +27,7 @@ extern "C" {
 static int env(const char *k, int d) { const char *v = getenv(k); return v ? atoi(v) : d; }
 static int cutIn = 0;
 int flashCutIn = 0;
-SerialShim Serial; EspShim ESP; WiFiShim WiFi;
+SerialShim Serial; Serial1Shim Serial1; EspShim ESP; WiFiShim WiFi;
 uint32_t EspShim::getChipId() { return strtoul(getenv("MAC4"), nullptr, 16); }
 uint32_t millis() {
   static const auto t0 = std::chrono::steady_clock::now();
@@ -76,7 +76,7 @@ template <class F> static void onPin(uint8_t p, F change) {
   const char *was = wire(p);
   change();
   GPI = GPE & GPO;
-  if (strcmp(was, wire(p)) && p != 2 && p != 16) { ::printf("PIN %d %s\n", p, wire(p)); fflush(stdout); }   // (not the LEDs)
+  if (strcmp(was, wire(p)) && p != 2 && p != 16 && !(p == 14 && settings::modbus())) { ::printf("PIN %d %s\n", p, wire(p)); fflush(stdout); }   // (not the LEDs, nor the RS485 direction)
 }
 void pinMode(uint8_t p, uint8_t m) { onPin(p, [&] { pinFn[p] = 3; if (m == OUTPUT) GPE |= 1u << p; else { GPE &= ~(1u << p); } }); }
 void digitalWrite(uint8_t p, uint8_t v) { onPin(p, [&] { if (v) GPO |= 1u << p; else GPO &= ~(1u << p); }); }
@@ -92,6 +92,7 @@ const rst_info *EspShim::getResetInfoPtr() { static rst_info r; r.reason = geten
 bool EspShim::rtcUserMemoryRead(uint32_t w, uint32_t *p, size_t n) { memcpy(p, chip.rtc + w, n); return true; }
 bool EspShim::rtcUserMemoryWrite(uint32_t w, uint32_t *p, size_t n) { memcpy(chip.rtc + w, p, n); return true; }
 bool system_rtc_mem_read(uint8_t w, void *p, uint16_t n) { memcpy(p, chip.rtc + w - 64, n); return true; }
+#include "fake_inverter.h"
 extern "C" void resetPins();
 
 int main(int, char **argv) {
@@ -101,13 +102,14 @@ int main(int, char **argv) {
   }
   cutIn = env("CUT", 0); flashCutIn = env("FLASHCUT", 0);      // (counting on after a restart)
   resetPins();
+  invLoad();
   settings::begin();
   settings::S.host = "broker"; settings::S.port = env("PORT", 1883);
   fan::begin();
   mqtt::begin();
   bool told = false;
   for (;;) {
-    mqtt::loop(); automode::loop(); fan::loop();
+    invTime(); mqtt::loop(); automode::loop(); fan::loop();
     if (told != fan::commandedOn()) { told = !told; printf("FAN %s\n", told ? "ON" : "OFF"); fflush(stdout); }
     if (restartAt && millis() >= restartAt) { chipSave(); setenv("WARM", "1", 1); setenv("CUT", String(cutIn).c_str(), 1); setenv("FLASHCUT", String(flashCutIn).c_str(), 1); execv(argv[0], argv); }
     pollfd p = {0, POLLIN, 0};
@@ -118,6 +120,7 @@ int main(int, char **argv) {
       if (!n) { usleep(1000); continue; }
       if (!strncmp(b, "page", 4)) { if (settings::setName(b + 5, true)) mqtt::nameChanged(); }
       else if (!strncmp(b, "wiring", 6)) { const char *e = fan::changeWiring(atoi(b + 7)); printf("WIRING %s\n", e ? e : "ok"); fflush(stdout); }
+      else if (!strncmp(b, "inv ", 4)) invCommand(b + 4);
       else if (!strcmp(b, "restart")) ota::scheduleRestart(1);
       else if (!strncmp(b, "flashcut", 8)) flashCutIn = atoi(b + 9);
       else if (!strncmp(b, "cut", 3)) cutIn = atoi(b + 4);

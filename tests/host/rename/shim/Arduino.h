@@ -35,6 +35,7 @@ struct String : std::string {
   String(const std::string &s) : std::string(s) {}
   explicit String(char c) : std::string(1, c) {}
   explicit String(int v) : std::string(std::to_string(v)) {}
+  explicit String(unsigned v) : std::string(std::to_string(v)) {}
   explicit String(float v, int d) { char b[32]; snprintf(b, sizeof b, "%.*f", d, v); assign(b); }
   int indexOf(const String &s) const { return (int)find(s); }
   int indexOf(char c) const { return (int)find(c); }
@@ -70,8 +71,20 @@ struct Print {
   template <class... A> size_t printf_P(const char *f, A... a) { return printf(f, a...); }
 };
 struct Stream : Print { virtual int available() = 0; virtual int read() = 0; virtual int peek() = 0; };
-struct SerialShim : Print { size_t write(uint8_t) override { return 1; } using Print::write; };
+// The serial ports: Serial1 to the pretend inverter, Serial back from it (fake_inverter.h).
+enum { SERIAL_8N1, SERIAL_8N2, SERIAL_RX_ONLY };
+struct SerialShim : Print {
+  std::string in;
+  void begin(int, int, int = 0) {}
+  void swap() {}
+  int available() { return in.size(); }
+  int read() { if (in.empty()) return -1; const uint8_t c = in[0]; in.erase(0, 1); return c; }
+  size_t write(uint8_t) override { return 1; }
+  using Print::write;
+};
+struct Serial1Shim : SerialShim { size_t write(const uint8_t *p, size_t n) override; };
 extern SerialShim Serial;
+extern Serial1Shim Serial1;
 struct rst_info { uint32_t reason; };
 struct EspShim {
   uint32_t getChipId();

@@ -20,6 +20,7 @@
 #include "mqtt.h"
 #include "board.h"
 #include "wiring.h"
+#include "inverter.h"
 #include "src/webui/webui.h"
 #include "src/webui/net.h"
 #include "src/webui/ota.h"
@@ -153,13 +154,14 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
       o += row("Client ID", settings::deviceId());
       o += row("Topics", esc(S.prefix) + "/" + esc(settings::topicName()) + "/...");
       o += row("Fan", String(st.run == 1 ? "running" : st.run == 2 ? "starting" : "stopped") + ", " + String(st.speed) + " %, output " + String(st.pwm));
+      if (settings::modbus()) o += row("Inverter", inverter::text());
       static const char *const modes[] = {"manual", "warming", "cooling", "drying"};
       String md = modes[S.mode & 3];
       if (S.mode == 1 || S.mode == 2) md += ", trigger " + String(S.trigger, 1) + " &deg;C";
       if (S.mode) md += String("<br>") + automode::note();
       o += row("Mode", md);
       o += row("Outside", automode::haveTemp() ? String(automode::temp(), 1) + " &deg;C" + (automode::haveHum() ? ", " + String(automode::hum(), 0) + " %" : String("")) : String("no reading"));
-      o += row("Power", (S.kwDiv > 0 ? String(mqtt::kw(), 1) + " kW, " : String("")) + "reading " + String(mqtt::powerReading()));
+      o += row("Power", (S.kwDiv > 0 || settings::modbus() ? String(mqtt::kw(), 1) + " kW, " : String("")) + "reading " + String(mqtt::powerReading()));
       o += F("</table></section>");
       if (!FAN_FIXED_WIRING) {
         o += F("<section><h2>Inverter connection</h2>");
