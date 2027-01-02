@@ -134,29 +134,4 @@ void write(Print &o, const Info &i) {
   o.print(F("}}"));
 }
 
-// Commands only: every fan copies what arrives on <prefix>/allfans/... to its own topics.
-static void all(Print &o, const char *prefix, bool &first, const char *key, const char *platform, const char *name, const char *sub) {
-  if (!first) o.print(',');
-  first = false;
-  o.printf_P(PSTR("\"%s\":{\"platform\":\"%s\",\"unique_id\":\"farmfan_allfans_%s\",\"name\":\"%s\",\"command_topic\":\"%s/allfans/%s\",\"retain\":false"),
-             key, platform, key, name, prefix, sub);
-}
-void writeAll(Print &o, const char *prefix) {
-  o.print(F("{\"device\":{\"identifiers\":[\"farmfan_allfans\"],\"name\":\"All fans\",\"manufacturer\":\"m-elias\",\"model\":\"MQTT Fan Controller\"},"
-            "\"origin\":{\"name\":\"MQTT Fan Controller\"},\"components\":{"));
-  bool first = true;
-  all(o, prefix, first, "start", "button", "Start all", "cmd/run");
-  o.print(F(",\"payload_press\":\"1\",\"icon\":\"mdi:fan\"}"));
-  all(o, prefix, first, "stop", "button", "Stop all", "cmd/run");
-  o.print(F(",\"payload_press\":\"0\",\"icon\":\"mdi:fan-off\"}"));
-  all(o, prefix, first, "speed", "number", "Speed for all", "cmd/speed");
-  o.print(F(",\"min\":0,\"max\":100,\"step\":1,\"mode\":\"box\",\"unit_of_measurement\":\"%\"}"));
-  all(o, prefix, first, "mode", "select", "Mode for all", "cmd2/mode");
-  o.print(F(",\"options\":[\"Manual\",\"Warming\",\"Cooling\",\"Drying\"],"
-            "\"command_template\":\"{{ ['Manual','Warming','Cooling','Drying'].index(value) }}\"}"));
-  all(o, prefix, first, "triggertemp", "number", "Trigger temperature for all", "cmd2/triggertemp");
-  o.print(F(",\"min\":-40,\"max\":50,\"step\":0.5,\"mode\":\"box\",\"unit_of_measurement\":\"\u00b0C\"}"));
-  o.print(F("}}"));
-}
-
 }  // namespace ha

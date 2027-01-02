@@ -34,10 +34,10 @@ from then on (saved in flash; no restart). Two units given one name log a warnin
 ## MQTT topics
 `farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
-`.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`), and `farm/fans/allfans/cmd/#` is copied to each fan's own topic.
+`.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`).
+The old sketch's `farm/fans/allfans/...` topics are ignored.
 Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (a pin change restarts).
-`.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained; `allfans/cmd/webui` is passed on
-to each fan unretained too.
+`.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained.
 
 ## Automatic modes (`cmd2/mode`)
 0 manual, 1 warming (run while it's warmer outside than the trigger), 2 cooling (run while it's colder), 3 drying (sets
@@ -47,11 +47,17 @@ reading for 30 minutes, or no broker, it keeps doing what it was. Starting, stop
 against the mode puts it on manual, so a stop stays a stop.
 
 ## Home Assistant
-Each fan announces itself (MQTT discovery), so it appears there by itself about 5 seconds after it connects, and an "All
-fans" device with it. Home Assistant must use the same broker. It knows a unit by the end of its MAC: "Name in topics" on
+Each fan announces itself (MQTT discovery), so it appears there by itself about 5 seconds after it connects. Home Assistant must use the same broker. It knows a unit by the end of its MAC: "Name in topics" on
 the device's page gives it its name (the same retained `dev/<3b02>/name`) and it stays the same device. A replacement
 board is a new device there; give it the old one's name and it takes over its topics. The pins are there too, disabled until
 switched on. `config/ha` = `0` takes the fan out of Home Assistant.
+
+### Dashboard that lists the fans by itself
+`homeassistant/farm-fans.js` makes a page with each fan's everyday settings; a new fan shows up by itself. In Home
+Assistant's Terminal: `mkdir -p /config/www && wget -O /config/www/farm-fans.js <raw address of that file>` (restart Home
+Assistant if `www` is new). Then Settings > Dashboards > menu > Resources > add `/local/farm-fans.js?v=1` as a JavaScript module
+(raise the number when the file changes), reload the page, and Add dashboard > Farm fans. Set-up options stay on the
+fan's device page, which its heading on the dashboard opens.
 
 ## Moving a fan over from the old sketch
 Turn off that fan's Node-RED automation first (its `cmd2/#` and `state/run` inputs), or both will control it.

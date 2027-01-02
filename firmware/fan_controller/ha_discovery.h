@@ -16,7 +16,4 @@ struct Info {
 // Writes the JSON to out (sent straight to the network, so it never sits in memory whole).
 void write(Print &out, const Info &i);
 
-// The "All fans" device: the same message from every fan. prefix: "farm/fans".
-void writeAll(Print &out, const char *prefix);
-
 }  // namespace ha

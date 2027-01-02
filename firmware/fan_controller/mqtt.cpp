@@ -270,22 +270,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
     return;
   }
 
-  // allfans: copy the command to this fan's own topic, which then applies it. Retained, except
-  // cmd/webui and cmd/reboot: a kept "1" would do it again at each reconnect.
-  const char *rest = after(t, "allfans");
-  if (rest) {
-    char dst[112], num[8];
-    snprintf(dst, sizeof dst, "%s/%s/%s", S.prefix.c_str(), settings::topicName(), rest);
-    if (!strncmp(rest, "cmd2/", 5)) {                    // as it came: a trigger can be -2.5
-      const unsigned int n = len < sizeof num - 1 ? len : sizeof num - 1;
-      memcpy(num, payload, n); num[n] = 0;
-    } else itoa(v, num, 10);
-    client.publish(dst, num, strcmp(rest, "cmd/webui") != 0 && strcmp(rest, "cmd/reboot") != 0);
-    Serial.printf("\r\nMqtt out [%s] >%s<", dst, num);
-    return;
-  }
-
-  rest = after(t, settings::topicName());
+  const char *rest = after(t, settings::topicName());
   if (!rest) return;
   // Just after connecting these are what the broker kept, not someone's hand.
   const bool byHand = !catchingUp();
@@ -340,11 +325,6 @@ static void connectNow() {
     client.subscribe(topic("cmd/#"), 1);
     client.subscribe(topic("config/#"), 1);
     if (S.name.length()) client.subscribe(topic("owner"), 1);
-    char sub[80];
-    snprintf(sub, sizeof sub, "%s/allfans/cmd/#", S.prefix.c_str());
-    client.subscribe(sub, 1);
-    snprintf(sub, sizeof sub, "%s/allfans/cmd2/#", S.prefix.c_str());
-    client.subscribe(sub, 1);
     client.subscribe(topic("cmd2/#"), 1);
     if (S.tempTopic.length()) client.subscribe(S.tempTopic.c_str());
     if (S.humTopic.length()) client.subscribe(S.humTopic.c_str());
@@ -392,7 +372,8 @@ static void sendAnnouncement() {
   const ha::Info i = {base.c_str(), dev.c_str(), settings::mac4(), settings::topicName(), settings::deviceId(), ip.c_str(),
                       BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0};
   const size_t n = publishWritten(t, [&i](Print &o) { ha::write(o, i); });
-  publishWritten(haTopic("allfans"), [](Print &o) { ha::writeAll(o, S.prefix.c_str()); });
+  // Up to test-22 every fan also announced an "All fans" device; the broker still has it: remove it.
+  client.publish(haTopic("allfans").c_str(), (const uint8_t *)"", 0, true);
   if (n) logf("announced to Home Assistant (%u bytes)", (unsigned)n);
   else logf("couldn't announce to Home Assistant");
 }
