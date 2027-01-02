@@ -76,7 +76,8 @@ Not yet run on a real inverter. A 3.3 V RS485 module (MAX3485 or alike, with DE/
 | | A, B | A (A+), B (B-) |
 
 Power the board from its own USB supply, not from the inverter. On the inverter set P0-02 = 2 and P0-03 = 9 (commands and speed over the
-link); its other communication settings stay as from the factory (PD-00 = 5: 9600 baud, PD-02 = 1: address). The USB serial log stops while Modbus is in use; the web page has it.
+link, with the fan stopped), and P0-10 and P0-12 = the motor's 60 Hz: 100 % speed is P0-10. To run it by hand at its panel again, put P0-02 back to 0 and P0-03 to what it was;
+its other communication settings stay as from the factory (PD-00 = 5: 9600 baud, PD-02 = 1: address). The USB serial log stops while Modbus is in use; the web page has it.
 
 The inverter itself says whether the fan runs, so a restart or power cut of the board neither stops nor starts it. `config/nocontact`
 ("Stop without contact after", 60 s; 10 to 60, 0 = never) makes the inverter stop by itself when the board or the cable fails; the board sets it each time
