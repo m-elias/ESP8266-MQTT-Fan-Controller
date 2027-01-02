@@ -26,7 +26,8 @@ static uint32_t ledAt = 0;
 
 static uint32_t onDelayMs() { return (uint32_t)S.onDelay * 1000UL; }
 static void noteSpeed() { if (relayOn) recent.add(pwmCmd, millis(), onDelayMs()); }
-static uint32_t offDelayMs() { return fanlogic::lockoutMs(recent.get(pwmCmd), S.pwmMax, onDelayMs()); }
+// (without a speed output it always stops from full speed)
+static uint32_t offDelayMs() { return !FAN_HAS_SPEED ? max(onDelayMs(), fanlogic::MIN_OFF_MS) : fanlogic::lockoutMs(recent.get(pwmCmd), S.pwmMax, onDelayMs()); }
 
 static void setRelayPin(bool on) {
   digitalWrite(S.relayPin, on == S.relayHigh ? HIGH : LOW);
@@ -57,6 +58,11 @@ static bool rtcLoad(Rtc &r) {
 // that let go of the pin, however briefly, also cleared those registers, and nothing before this
 // puts them back. So: still set = never dropped; anything else = it dropped, and counts as a stop.
 static int8_t heldPin = -1;                     // the relay's pin, if it was still on
+static bool relayGpio(uint8_t pin) {
+  static const uint8_t pins[] = FAN_PINS;
+  for (uint8_t p : pins) if (p == pin) return true;
+  return false;
+}
 static bool stillDriven(uint8_t pin, bool high) {
   const uint32_t bit = 1UL << pin;
   return (GPE & bit) && (GPF(pin) & GPFFS(7)) == GPFFS(GPFFS_GPIO(pin)) && !!(GPO & bit) == high && !!(GPI & bit) == high;
@@ -66,10 +72,15 @@ static void earlyPins() {                       // before setup(), before the co
   Rtc r;
   heldPin = -1;
   if (system_rtc_mem_read(64 + RTC_WORD, &r, sizeof r) && r.magic == RTC_MAGIC && r.check == rtcSum(r) && (r.relay & 1) &&
-      (r.pin == 4 || r.pin == 5 || (r.pin >= 12 && r.pin <= 15)) && stillDriven(r.pin, r.relay & 2))
+      relayGpio(r.pin) && stillDriven(r.pin, r.relay & 2))
     heldPin = r.pin;
   for (uint8_t i = 0; i <= 16; i++)
     if (i != heldPin && (i < 6 || i > 11)) pinMode(i, INPUT);      // 6-11: the flash chip's
+  // A relay on the board itself: off now, not once the settings are read (the ESP-01's is on until then).
+  if (FAN_FIXED_WIRING && heldPin < 0) {
+    digitalWrite(FAN_DEFAULT_RELAY_PIN, FAN_DEFAULT_RELAY_HIGH ? LOW : HIGH);
+    pinMode(FAN_DEFAULT_RELAY_PIN, OUTPUT);
+  }
 }
 
 static void pubInt(const char *sub, int v) {
@@ -82,6 +93,7 @@ static void markLast() { rtcSave(); lastDirty = true; lastDirtyAt = millis(); }
 
 // PWM pin output for a value 0..1023
 static void writePwm(int v) {
+  if (!FAN_HAS_SPEED) return;
   if (S.pwmType == 0) {                    // frequency: value*2 Hz at 50 %, the inverter divides by 20
     if (v == 0) analogWrite(S.pwmPin, 0);
     else { analogWriteFreq(v * 2); analogWrite(S.pwmPin, 511); }
@@ -105,6 +117,9 @@ static void applySpeed(bool publishCmd) {
   if (publishCmd) pubInt("cmd/pwm", pwm);
 }
 
+// the board's "commanded to run" LED (on when Low), if it has one
+static void cmdLed(bool on) { if (FAN_CMD_LED_PIN >= 0) digitalWrite(FAN_CMD_LED_PIN, on ? LOW : HIGH); }
+
 void begin() {
   analogWriteRange(1023);
   analogWriteFreq(1000);
@@ -117,11 +132,10 @@ void begin() {
   if (heldPin >= 0 && heldPin != S.relayPin) pinMode(heldPin, INPUT);   // the wiring was changed: let go of the old pin
   setRelayPin(keepRelay);
   pinMode(S.relayPin, OUTPUT);
-  pinMode(S.pwmPin, OUTPUT);
-  pinMode(FAN_STATUS_LED_PIN, OUTPUT);
-  pinMode(FAN_CMD_LED_PIN, OUTPUT);
-  digitalWrite(FAN_STATUS_LED_PIN, HIGH);
-  digitalWrite(FAN_CMD_LED_PIN, HIGH);
+  if (FAN_HAS_SPEED) pinMode(S.pwmPin, OUTPUT);
+  if (FAN_STATUS_LED_PIN >= 0) { pinMode(FAN_STATUS_LED_PIN, OUTPUT); digitalWrite(FAN_STATUS_LED_PIN, HIGH); }
+  if (FAN_CMD_LED_PIN >= 0) pinMode(FAN_CMD_LED_PIN, OUTPUT);
+  cmdLed(false);
   writePwm(0);
   // after a power failure the fan waits the full delay before it may start
   lockActive = !keepRelay; lockStart = millis(); lockLen = (uint32_t)S.onDelay * 1000UL;
@@ -131,7 +145,7 @@ void begin() {
     speedCmd = r.speed;
     pwmCmd = fanlogic::speedToPwm(speedCmd, S.pwmMax);
     writePwm(pwmCmd);
-    digitalWrite(FAN_CMD_LED_PIN, LOW);
+    cmdLed(true);
     char b[80];
     if (keepRelay) snprintf(b, sizeof b, "run output held through the restart: still running at %d %%", speedCmd);
     else snprintf(b, sizeof b, "run output dropped in the restart: starting at %d %% in %lu s", speedCmd, (unsigned long)(lockLen / 1000));
@@ -143,7 +157,7 @@ void begin() {
       speedCmd = l.speed;
       pwmCmd = fanlogic::speedToPwm(speedCmd, S.pwmMax);
       writePwm(pwmCmd);
-      digitalWrite(FAN_CMD_LED_PIN, LOW);
+      cmdLed(true);
       char b[80];
       snprintf(b, sizeof b, "was running before the power went: starting at %d %% in %lu s", speedCmd, (unsigned long)(lockLen / 1000));
       devlog::add("fan", b);
@@ -176,11 +190,11 @@ void cmdRun(int v) {
     }
     commanded = false;
     setRelayPin(false);
-    digitalWrite(FAN_CMD_LED_PIN, HIGH);
+    cmdLed(false);
     markLast();
   } else if (v == 1) {
     commanded = true;                    // loop() switches the relay on once the delay is over
-    digitalWrite(FAN_CMD_LED_PIN, LOW);
+    cmdLed(true);
     markLast();
   }
   pubRun();
@@ -197,7 +211,7 @@ void cmdPwm(int v) { setPwm(v); }
 
 void cmdPwmType(int t) {
   const uint8_t nt = t ? 1 : 0;
-  if (nt != S.pwmType) { analogWrite(S.pwmPin, 0); S.pwmType = nt; settings::save(); }
+  if (nt != S.pwmType) { if (FAN_HAS_SPEED) analogWrite(S.pwmPin, 0); S.pwmType = nt; settings::save(); }
   pubInt("state/pwmtype", S.pwmType);
   applySpeed(true);
 }
@@ -249,7 +263,7 @@ void loop() {
     settings::saveLast(commanded ? 1 : 0, speedCmd);
   }
 
-  if (now - ledAt >= 2000) { ledAt = now; digitalWrite(FAN_STATUS_LED_PIN, !digitalRead(FAN_STATUS_LED_PIN)); }
+  if (FAN_STATUS_LED_PIN >= 0 && now - ledAt >= 2000) { ledAt = now; digitalWrite(FAN_STATUS_LED_PIN, !digitalRead(FAN_STATUS_LED_PIN)); }
 }
 
 }  // namespace fan

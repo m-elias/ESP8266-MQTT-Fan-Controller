@@ -111,8 +111,10 @@ void write(Print &o, const Info &i) {
   o.print(F(",\"value_template\":\"{{ value_json.resume }}\",\"payload_on\":\"1\",\"payload_off\":\"0\",\"entity_category\":\"config\",\"retain\":true}"));
 
   // Wiring: hidden until switched on in Home Assistant, as a change restarts the controller
-  pin(o, i, first, "rpin", "Relay pin", true);
-  pin(o, i, first, "rhigh", "Relay on when", false);
+  if (i.hasPins) {
+    pin(o, i, first, "rpin", "Relay pin", true);
+    pin(o, i, first, "rhigh", "Relay on when", false);
+  }
   if (i.hasSpeed) {
     pin(o, i, first, "ppin", "Speed pin", true);
     pin(o, i, first, "phigh", "Analog output on when", false);

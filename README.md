@@ -1,8 +1,8 @@
 # ESP8266 MQTT Fan Controller
 
 Controls a grain-bin aeration fan (a relay plus a speed output for an inverter) over MQTT, on a
-NodeMCU-style ESP8266 with 4 MB flash. The network, sign-in, firmware updates and log come from the shared
-[esp-webui-core](https://github.com/m-elias/esp-webui-core) (`esp8266` branch, in `firmware/fan_controller/src/webui`), without its pages.
+NodeMCU-style ESP8266 with 4 MB flash; or a relay alone, on a Sonoff POW or an ESP-01 relay board (1 MB). The network, sign-in, firmware updates and log come from the shared
+[esp-webui-core](https://github.com/m-elias/esp-webui-core) (`esp8266-plain` branch, in `firmware/fan_controller/src/webui`), without its page.
 
 **Status: in test on one bench board (test-11 ran 5 days without a restart). Home Assistant and the automatic modes
 (test-14) not yet run on a device.**
@@ -69,6 +69,22 @@ fan's device page, which its heading on the dashboard opens.
 
 ## Moving a fan over from the old sketch
 Turn off that fan's Node-RED automation first (its `cmd2/#` and `state/run` inputs), or both will control it.
+
+**Pins first, on the bench, with the board not connected to the fan.** A new board uses D6 (on when High) for the relay and
+D7 for the speed. Until its pins are set, a fan wired differently gets the wrong signals. e4kFan's start input is on D5 and
+starts the fan when **Low**: set `config/rhigh` = `0` first, then `config/rpin` = `14`, then `config/ppin` = `12`, each after the
+restart of the one before. The other way round, D5 would be held Low (fan on) for a moment. Then check D5 is High
+with the fan off, and only then connect it. The Sonoff POW and ESP-01 have no pin settings.
+
+A name already in use brings its kept commands along, `cmd/run` too: if that says `1`, the fan starts once the start delay is over.
+
+| ID | Board | Relay | Speed |
+|---|---|---|---|
+| 11kFan, 6500Fan, 57-3Fan | NodeMCU | D6, on when High | D7 |
+| e4kFan | NodeMCU | D5, on when Low | D6 |
+| 5700SmallFans | Sonoff POW | on the board (GPIO 12) | none |
+| 57-2Fan | ESP-01 relay | on the board (GPIO 0) | none |
+
 Settings Node-RED had for each fan:
 
 | ID | Speed output | Output at 100 % | Start delay | Power reading off / per kW |
@@ -95,9 +111,18 @@ free memory block stays under 4 KB for a minute (at most once an hour, with its 
 restart record). It never restarts for lost Wi-Fi or a lost broker: it keeps trying to rejoin.
 
 ## Build
-`scripts/build.sh [version]` (needs arduino-cli with the ESP8266 core 3.1.2 and the libraries in `scripts/libraries.txt`);
-CI builds every push. First flash by USB; later updates from the Update page. There is no rollback on an ESP8266:
+`scripts/build.sh [version] [nodemcu|sonoffpow|esp01]` (no board = all three; needs arduino-cli with the ESP8266 core 3.1.2,
+python3 and the libraries in `scripts/libraries.txt`); CI builds every push. First flash by USB at `0x0`; later updates from the web page. There is no rollback on an ESP8266:
 a bad build needs a USB re-flash. `make -C tests/host` runs the fan-rule tests.
 
-## Not supported
-1 MB boards (Sonoff POW, ESP-01 relay): no room for the web UI plus a firmware update. Keep those on the old sketch.
+| Board | First flash (USB) | Web page |
+|---|---|---|
+| NodeMCU style, 4 MB | `fan_controller-<version>-ota.bin` | the same file |
+| Sonoff POW, 1 MB | `fan_controller-sonoffpow-<version>-usb.bin` | `...-ota.bin` |
+| ESP-01 relay, 1 MB | `fan_controller-esp01-<version>-usb.bin` | `...-ota.bin` |
+
+The 1 MB boards' `-ota.bin` is compressed (the boot loader unpacks it), which is what leaves room for an update.
+The build stops if it wouldn't. A board refuses another board's file.
+
+**Flashing a Sonoff POW: never with mains connected.** Its serial pins are live with mains on. Unplug it completely and
+power it from the 3.3 V USB adapter only.

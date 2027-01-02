@@ -10,7 +10,7 @@ struct Info {
   const char *dev;       // <prefix>/dev/<3b02>
   const char *mac;       // "3b02": what Home Assistant knows the unit by, whatever its name
   const char *name, *deviceId, *ip, *board, *version;
-  bool hasSpeed, hasKw;
+  bool hasSpeed, hasKw, hasPins;      // hasPins: the relay's pin is a setting
 };
 
 // Writes the JSON to out (sent straight to the network, so it never sits in memory whole).

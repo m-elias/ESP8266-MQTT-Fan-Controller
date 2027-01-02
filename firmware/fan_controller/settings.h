@@ -39,6 +39,7 @@ Last loadLast();
 void saveLast(uint8_t run, uint8_t speed);
 
 bool validPin(int pin);          // a pin that may drive the relay / PWM
+bool validPins(int relay, int pwm);
 bool validId(const String &s);   // letters, digits, - and _ (1..23): a name
 
 // The device's own ID from the end of its MAC: "fan-3b02". The MQTT client ID and the network

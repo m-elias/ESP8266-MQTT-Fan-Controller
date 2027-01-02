@@ -6,7 +6,14 @@
 #define APP_BANNER          "MQTT Fan Controller"
 #define APP_HOSTNAME        "fan-controller"       // default <name>.local
 #define APP_HOTSPOT_PREFIX  "FanCtl-"              // + last 4 hex digits of the MAC
-#define APP_FW_MARKER       "MQTTFANCTL-FW"        // must be in every firmware image
+// Must be in every firmware image; one per board, so a board refuses another board's file.
+#if defined(BOARD_SONOFF_POW)
+#define APP_FW_MARKER       "MQTTFANCTL.POW-FW"
+#elif defined(BOARD_ESP01_RELAY)
+#define APP_FW_MARKER       "MQTTFANCTL.ESP01-FW"
+#else
+#define APP_FW_MARKER       "MQTTFANCTL-FW"
+#endif
 #define APP_COOKIE          "fanctl"               // sign-in cookie name
 
 // Built-in Wi-Fi and broker: secrets.h (not committed; copy secrets.example.h), else the example.
@@ -17,13 +24,9 @@
 #endif
 
 // ---- the shared core (src/webui, esp-webui-core): network, updates, sign-in, log ----
-// This firmware has its own plain page (web.cpp); the core's pages and routes aren't used.
-#define WEBUI_TABS "[['/','Status','Status']]"
+// The core's esp8266-plain version. This firmware has a page of its own (web.cpp), so it leaves
+// out plain::begin(): both would use port 80.
 #define WEBUI_APP_NAMESPACES "fan", "fanst"
-#define WEBUI_HOMESCREEN 0
-// Taking turns is for the shared pages, which load several files at once. It is the core's own server that
-// gives a turn back, so with web.cpp's server each page held one for 10 s and the third load in that time stalled.
-#define WEBUI_MAX_SENDING 0
 #define WEBUI_LOG_LINES 16                         // the plain page shows them all
 #define WEBUI_DEFAULT_SSID FAN_WIFI_SSID           // used until the page saves another network
 #define WEBUI_DEFAULT_PASS FAN_WIFI_PASS

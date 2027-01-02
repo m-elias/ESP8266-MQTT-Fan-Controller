@@ -247,13 +247,14 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
     return;
   }
   // Pins: a change restarts the controller (the outputs are set up once, at start-up).
+  if (FAN_FIXED_WIRING && (!strcmp(key, "rpin") || !strcmp(key, "rhigh") || !strcmp(key, "ppin") || !strcmp(key, "phigh"))) return;
   uint8_t rp = S.relayPin, pp = S.pwmPin; bool rh = S.relayHigh, ph = S.pwmHigh;
   if (!strcmp(key, "rpin")) rp = v;
   else if (!strcmp(key, "ppin")) pp = v;
   else if (!strcmp(key, "rhigh")) rh = on;
   else if (!strcmp(key, "phigh")) ph = on;
   else { logf("config/%s: not a setting", key); return; }
-  if (!settings::validPin(rp) || !settings::validPin(pp) || rp == pp) { logf("config/%s refused: pins 4, 5, 12-15, two different", key); return; }
+  if (!settings::validPins(rp, pp)) { logf("config/%s refused: pins 4, 5, 12-15, two different", key); return; }
   if (rp == S.relayPin && pp == S.pwmPin && rh == S.relayHigh && ph == S.pwmHigh) return;
   S.relayPin = rp; S.pwmPin = pp; S.relayHigh = rh; S.pwmHigh = ph;
   settings::save();
@@ -406,10 +407,12 @@ static void carryOver() {
   put("cmd2/dryingspdfactor", S.dryFactor);
   put("cmd2/minspddrying", S.dryMin);
   put("cmd2/maxspddrying", S.dryMax);
-  put("config/rpin", S.relayPin);
-  put("config/rhigh", S.relayHigh);
-  put("config/ppin", S.pwmPin);
-  put("config/phigh", S.pwmHigh);
+  if (!FAN_FIXED_WIRING) {
+    put("config/rpin", S.relayPin);
+    put("config/rhigh", S.relayHigh);
+    put("config/ppin", S.pwmPin);
+    put("config/phigh", S.pwmHigh);
+  }
   put("config/pwmtype", S.pwmType);
   put("config/pwmmax", S.pwmMax);
   put("config/ondelay", S.onDelay);
@@ -605,7 +608,7 @@ static void sendAnnouncement() {
   if (!S.ha) { client.publish(t.c_str(), (const uint8_t *)"", 0, true); return; }   // empty: remove it
   const String ip = WiFi.localIP().toString(), base = S.prefix + "/" + settings::topicName(), dev = S.prefix + "/dev/" + settings::mac4();
   const ha::Info i = {base.c_str(), dev.c_str(), settings::mac4(), settings::topicName(), settings::deviceId(), ip.c_str(),
-                      BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0};
+                      BOARD_NAME, FW_VERSION, FAN_HAS_SPEED != 0, S.kwDiv > 0, !FAN_FIXED_WIRING};
   const size_t n = publishWritten(t, [&i](Print &o) { ha::write(o, i); });
   // Up to test-22 every fan also announced an "All fans" device; the broker still has it: remove it.
   client.publish(haTopic("allfans").c_str(), (const uint8_t *)"", 0, true);
