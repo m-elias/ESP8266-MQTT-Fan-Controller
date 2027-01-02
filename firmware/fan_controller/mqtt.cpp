@@ -38,6 +38,7 @@ static volatile bool wantReconnect = false;
 static bool wantAnnounce = false;       // tell Home Assistant what this fan is
 static uint32_t connectedAt = 0;
 static const uint32_t CATCH_UP_MS = 5000;
+static const uint32_t NAME_WAIT_MS = 1500;     // no name saved: how long to wait for the broker to send one
 static volatile bool wantNamePub = false;   // the page set the name: tell the broker (retained)
 static int power = 0;
 static const uint32_t RETRY_MS = 5000;
@@ -306,6 +307,17 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   else if (!strcmp(rest, "cmd/ondelay")) fan::cmdOnDelay(v);
 }
 
+static bool wantTopics = false;                           // connected, the unit's own topics not subscribed yet
+static void subscribeTopics() {
+  wantTopics = false;
+  client.subscribe(topic("cmd/#"), 1);
+  client.subscribe(topic("config/#"), 1);
+  if (S.name.length()) client.subscribe(topic("owner"), 1);
+  client.subscribe(topic("cmd2/#"), 1);
+  if (S.tempTopic.length()) client.subscribe(S.tempTopic.c_str());
+  if (S.humTopic.length()) client.subscribe(S.humTopic.c_str());
+}
+
 static void connectNow() {
   char willTopic[112];
   snprintf(willTopic, sizeof willTopic, "%s/%s/msg/msg", S.prefix.c_str(), settings::topicName());
@@ -322,12 +334,10 @@ static void connectNow() {
       client.publish(devTopic("name"), S.name.c_str(), true);
     }
     client.subscribe(devTopic("name"), 1);
-    client.subscribe(topic("cmd/#"), 1);
-    client.subscribe(topic("config/#"), 1);
-    if (S.name.length()) client.subscribe(topic("owner"), 1);
-    client.subscribe(topic("cmd2/#"), 1);
-    if (S.tempTopic.length()) client.subscribe(S.tempTopic.c_str());
-    if (S.humTopic.length()) client.subscribe(S.humTopic.c_str());
+    // No name saved: the broker may be about to send one. First hear it, so that commands kept
+    // under the device ID (from before it was named) can't start a fan that has a name by now.
+    wantTopics = true;
+    if (S.name.length()) subscribeTopics();
     connectedAt = millis();
     up = true;
     wantAnnounce = true;
@@ -405,7 +415,8 @@ void loop() {
   up = client.connected();
   if (up) {
     client.loop();                        // one message at a time; all the broker kept come at once
-    for (uint8_t i = 0; i < 8 && wifiClient.available() && client.connected(); i++) client.loop();
+    for (uint8_t i = 0; i < 8 && wifiClient.available() && !wantReconnect && client.connected(); i++) client.loop();
+    if (wantTopics && !wantReconnect && millis() - connectedAt >= NAME_WAIT_MS) subscribeTopics();
     if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in
     if (nWaiting) {
       Waiting w[sizeof waiting / sizeof waiting[0]];
