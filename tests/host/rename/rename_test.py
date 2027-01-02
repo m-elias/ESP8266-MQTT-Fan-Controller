@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# Tries giving a fan another name against a real broker (mosquitto), with the firmware's own MQTT code
-# (board_main.cpp), also with the power going at every single write in between.
+# Tries giving a fan another name, and choosing its inverter connection, against a real broker (mosquitto), with the
+# firmware's own code (board_main.cpp), also with the power going at every single write in between.
 #   python3 rename_test.py [folder for the build]      needs g++, mosquitto and mosquitto_pub/_sub
 # SPDX-License-Identifier: GPL-3.0-or-later
-import os, shutil, socket, subprocess, sys, tempfile, threading, time
+import json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,8 +37,10 @@ class Broker:
 
 
 class Board:
-    def __init__(self, broker, mac, flash=None):
+    def __init__(self, broker, mac, flash=None, **saved):
+        if not flash and not saved: saved = {"wiring": 1}
         self.flash = flash or tempfile.mkdtemp(dir=broker.dir)
+        for k, v in saved.items(): open(f"{self.flash}/fan.{k}", "w").write(str(v))
         self.lines = []
         self.p = subprocess.Popen([OUT + "/board"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
                                   env=dict(os.environ, MAC4=mac, FLASH=self.flash, PORT=str(broker.port), SPEED=str(SPEED)))
@@ -73,7 +75,7 @@ def new_board(b, cut=0):
     x = Board(b, "3b02"); check(x.wait("announced"), "no start", x.lines)
     for t, v in (("config/ondelay", 33), ("config/pwmmax", 444), ("cmd2/triggertemp", 7.5), ("cmd/speed", 50), ("cmd/run", 1), ("config/kwdiv", 12.25)):
         b.put("farm/fans/fan-3b02/" + t, v)
-    check(x.wait("FAN ON"), "not on", x.lines)
+    check(x.wait("FAN ON"), "not on", x.lines); time.sleep(.7)      # saved 5 s after the last command
     if cut: x.say(f"cut {cut}")
     b.put("farm/fans/dev/3b02/name", "bin1")
     return x, "fan-3b02", "bin1"
@@ -85,7 +87,7 @@ def named_board(b, cut=0):
     done(x); x.lines.clear()
     for t, v in (("config/ondelay", 33), ("config/pwmmax", 444), ("cmd2/triggertemp", 7.5), ("cmd/speed", 50), ("cmd/run", 1), ("config/kwdiv", 12.25)):
         b.put("farm/fans/bin0/" + t, v)
-    check(x.wait("FAN ON"), "not on", x.lines)
+    check(x.wait("FAN ON"), "not on", x.lines); time.sleep(.7)      # saved 5 s after the last command
     if cut: x.say(f"cut {cut}")
     x.say("page bin1")
     return x, "bin0", "bin1"
@@ -94,11 +96,12 @@ def settled(b, x, old, new):
     k = b.kept()
     check(not under(k, old), "left under the old name", under(k, old))
     check(not x.notes_left(), "notes left in flash", x.notes_left())
-    want = {"cmd/run": "1", "cmd/speed": "50", "cmd/pwm": "222", "config/ondelay": "33", "config/pwmmax": "444", "cmd2/triggertemp": "7.5",
-            "config/kwdiv": "12.25", "config/rpin": "12", "state/run": "1", "state/speed": "50", "owner": "3b02"}
+    want = {"cmd/run": "1", "cmd/speed": "50", "cmd/pwm": "222", "cmd/ondelay": "33", "cmd/pwmmax": "444", "cmd2/triggertemp": "7.5",
+            "config/kwdiv": "12.25", "config/wiring": "1", "state/speed": "50", "owner": "3b02"}
     got = under(k, new)
     for t, v in want.items(): check(got.get(f"farm/fans/{new}/{t}") == v, t, got.get(f"farm/fans/{new}/{t}"), v)
-    check("cmd/pwmmax" not in got and not any(t.endswith("/sync") for t in k), "extras", got)
+    check(got.get(f"farm/fans/{new}/state/run") in ("1", "2"), "state/run", got)       # 2 = waiting for the start delay
+    check(not any(t.endswith(("config/pwmmax", "config/ondelay")) for t in got) and not any(t.endswith("/sync") for t in k), "extras", got)
     check(f"farm/fans/{new}/" in k["homeassistant/device/farmfan_3b02/config"], "Home Assistant")
     check(f'"name":"{new}"' in k["farm/fans/dev/3b02/info"], "info")
     check("FAN OFF" not in x.lines and "RESTART" not in x.lines, "the fan was touched", x.lines)
@@ -132,7 +135,7 @@ def other_cases():
         fa = a.off(); time.sleep(.2)
         n = Board(b, "bbbb"); n.wait("announced"); b.put("farm/fans/dev/bbbb/name", "bin5"); done(n); time.sleep(.1)
         k = b.kept(); g = under(k, "bin5")
-        check(g["farm/fans/bin5/config/ondelay"] == "44" and g["farm/fans/bin5/state/ondelay"] == "44" and g["farm/fans/bin5/owner"] == "bbbb", "takes over", g)
+        check(g["farm/fans/bin5/cmd/ondelay"] == "44" and g["farm/fans/bin5/state/ondelay"] == "44" and g["farm/fans/bin5/owner"] == "bbbb", "takes over", g)
         check("FAN ON" in n.lines, "runs on", n.lines)
         check(not any("aaaa" in t for t in k) and not under(k, "fan-bbbb"), "the old unit's entries", k)
         # A third one is given that name by mistake: nothing of the live fan's changes, now or when it is corrected.
@@ -173,6 +176,64 @@ def with_node_red():
     finally: b.close()
 
 
+def wiring_cases():
+    def pins(x, since=0): return [l for l in x.lines[since:] if l.startswith("PIN")]
+    def kept(x, name): return {t.split("/", 3)[3]: v for t, v in under(b.kept(), name).items()}
+    b = Broker()
+    try:
+        # A board without one, on a broker that holds a run command: it drives nothing.
+        for t, v in (("cmd/run", 1), ("cmd/speed", 50), ("cmd2/mode", 2), ("cmd/pwmmax", 1023)): b.put("farm/fans/fan-1111/" + t, v)
+        x = Board(b, "1111", ondelay=5); check(x.wait("announced"), "no start", x.lines); time.sleep(1)
+        check(not any(l.startswith(("PIN", "PWM", "FAN ON")) for l in x.lines), "driven before a choice", x.lines)
+        ha = json.loads(b.kept()["homeassistant/device/farmfan_1111/config"])["components"]
+        check(ha["wiring"]["options"][0] == "Not chosen" and len(ha["wiring"]["options"]) == 4 and ha["rpin"] == {"platform": "select"}, "Home Assistant", ha["wiring"])
+        # Chosen: the kept run command and mode don't count, and the on-when-Low output never goes Low.
+        b.put("farm/fans/fan-1111/config/wiring", 3); check(x.wait("RESTART"), "no restart", x.lines)
+        time.sleep(2.5); k = kept(x, "fan-1111")
+        check(pins(x) == ["PIN 14 HIGH", "PIN 12 LOW"], "outputs off", pins(x))
+        check((k["cmd/run"], k["cmd2/mode"], k["cmd/pwmmax"], k["config/wiring"], k["state/run"], k["state/mode"]) == ("0", "0", "600", "3", "0", "0"), "a clean start", k)
+        check(json.loads(k["state/config"])["wiring"] == 3 and not os.path.exists(x.flash + "/fan.wnew"), "done", k)
+        # Running: a change is refused, and a restart doesn't touch the output.
+        b.put("farm/fans/fan-1111/cmd/run", 1); check(x.wait("PIN 14 LOW"), "runs", x.lines); n = len(x.lines)
+        b.put("farm/fans/fan-1111/config/wiring", 1); check(x.wait("Stop the fan first"), "not refused", x.lines); time.sleep(.3)
+        check(kept(x, "fan-1111")["config/wiring"] == "3", "put back"); x.say("wiring 2"); time.sleep(.1)
+        check("RESTART" not in x.lines[n:], "restarted", x.lines[n:])
+        x.say("restart"); check(x.wait("held through the restart"), "held", x.lines); time.sleep(.8)
+        check(not [l for l in pins(x, n) if "14" in l] and kept(x, "fan-1111")["state/run"] == "1", "the run output moved", x.lines[n:])
+        # Stopped, changed, and told to run before the restart: it stays stopped.
+        b.put("farm/fans/fan-1111/cmd/run", 0); check(x.wait("PIN 14 HIGH"), "stops"); time.sleep(.1); n = len(x.lines)
+        x.say("wiring 1"); x.say("run"); b.put("farm/fans/fan-1111/cmd/run", 1); time.sleep(2.5)
+        check("FAN ON" not in x.lines[n:] and "PIN 12 HIGH" not in x.lines and kept(x, "fan-1111")["cmd/run"] == "0", "started", x.lines[n:])
+        b.put("farm/fans/fan-1111/cmd/run", 1); check(x.wait("PIN 12 HIGH"), "runs with the new one", x.lines); x.off()
+        # The choice is the board's: one kept for its name doesn't change it. Separate pins from before test-30 are taken over.
+        for t, v in (("config/wiring", 1), ("config/rpin", 14), ("cmd/run", 1), ("cmd/speed", 50)): b.put("farm/fans/fan-2222/" + t, v)
+        y = Board(b, "2222", rpin=14, rhigh=0, ppin=12, pwmtype=0, pwmmax=600, ondelay=5); check(y.wait("PIN 14 LOW"), "old pins", y.lines); time.sleep(.5)
+        k = kept(y, "fan-2222"); check(k["config/wiring"] == "3" and "config/rpin" not in k and "RESTART" not in y.lines, "its own", k, y.lines); y.off()
+        # Given the name of a fan with the other kind of speed signal: not its output at 100 %.
+        for t, v in (("cmd/run", 0), ("cmd/pwmtype", 1), ("cmd/pwmmax", 1023)): b.put("farm/fans/bin3/" + t, v)
+        z = Board(b, "3333", wiring=1, pwmmax=600); z.wait("announced"); b.put("farm/fans/dev/3333/name", "bin3"); done(z); z.off()
+        check(under(b.kept(), "bin3")["farm/fans/bin3/cmd/pwmmax"] == "600", "output at 100 %", z.lines)
+        # A new board takes the connection over from the one it replaces, with its output at 100 %, and starts stopped.
+        a = Board(b, "4444"); a.say("page bin4"); done(a); b.put("farm/fans/bin4/cmd/pwmmax", 700); b.put("farm/fans/bin4/cmd/run", 1); a.wait("FAN ON"); a.off()
+        c = Board(b, "5555", ondelay=5); c.wait("announced"); b.put("farm/fans/dev/5555/name", "bin4"); check(c.wait("RESTART"), "takes it over", c.lines); time.sleep(2.5); c.off()
+        k = under(b.kept(), "bin4"); check(k["farm/fans/bin4/cmd/pwmmax"] == "700" and k["farm/fans/bin4/cmd/run"] == "0" and "FAN ON" not in c.lines, "replaced", c.lines, k)
+    finally: b.close()
+
+def wiring_cut(what, n):
+    """The power goes at any write while a connection is chosen, with a run command and a mode kept: never a start."""
+    b = Broker()
+    try:
+        for t, v in (("cmd/run", 1), ("cmd2/mode", 2)): b.put("farm/fans/fan-6666/" + t, v)
+        x = Board(b, "6666", ondelay=5); check(x.wait("announced"), "no start", x.lines); time.sleep(.1)
+        x.say(f"{what} {n}"); x.say("wiring 1")
+        if not x.wait("CUT", 2): x.off(); return None
+        seen = x.lines; f = x.off(); x = Board(b, "6666", f); x.wait("announced"); time.sleep(2); x.off()
+        check("FAN ON" not in seen + x.lines and "PIN 12 HIGH" not in seen + x.lines, "started", seen, x.lines)
+        if "PIN 12 LOW" in x.lines: check(b.kept()["farm/fans/fan-6666/cmd/run"] == "0", "kept run command", seen, x.lines)
+        return True
+    finally: b.close()
+
+
 subprocess.run([HERE + "/build.sh", OUT], check=True)
 fails = 0
 def run(name, f):
@@ -181,10 +242,13 @@ def run(name, f):
     except Exception as e: fails += 1; print(f"FAILED {name}: {e}"); return False
     return r
 with ThreadPoolExecutor(8) as ex:
-    jobs = {"new board": lambda: rename(new_board), "named board": lambda: rename(named_board), "other cases": other_cases, "answers under the old name": with_node_red}
+    jobs = {"new board": lambda: rename(new_board), "named board": lambda: rename(named_board), "other cases": other_cases, "inverter connection": wiring_cases, "answers under the old name": with_node_red}
     for n, r in [(n, ex.submit(run, n, f)) for n, f in jobs.items()]: r.result(); print("done:", n)
     for how in (new_board, named_board):
         rs = [ex.submit(run, f"{how.__name__}, power cut at write {c}", lambda c=c: rename(how, c)) for c in range(1, int(os.environ.get("CUTS", 130)))]
         print(f"{how.__name__}: {sum(r.result() is True for r in rs)} power cuts at different points survived")
+    for what in ("flashcut", "cut"):
+        rs = [ex.submit(run, f"inverter connection, {what} {c}", lambda c=c: wiring_cut(what, c)) for c in range(1, 60)]
+        print(f"inverter connection, {what}: {sum(r.result() is True for r in rs)} power cuts at different points survived")
 for x in boards: x.p.kill()
 print("FAILED" if fails else "ok"); sys.exit(1 if fails else 0)

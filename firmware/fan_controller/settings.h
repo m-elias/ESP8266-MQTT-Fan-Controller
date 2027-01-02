@@ -12,12 +12,13 @@ struct Settings {
   uint16_t port;
   String user, pw;
   String prefix;        // topic prefix, "farm/fans"
-  uint8_t pwmType;      // 0 = frequency out, 1 = analog (duty) out
   uint16_t pwmMax;      // 0..1023: the PWM value at 100 % speed
   uint8_t onDelay;      // seconds: relay off -> on at full speed (5..120)
   bool resume;          // after a power failure, carry on with the last state once the start delay is over
+  uint8_t wiring;       // the inverter connection (wiring.h); 0 = not chosen. Sets the next four, at start-up only.
   uint8_t relayPin, pwmPin;
-  bool relayHigh, pwmHigh;
+  bool relayHigh;
+  uint8_t pwmType;      // 0 = frequency out, 1 = analog (duty) out
   bool ha;              // announce this fan to Home Assistant
   uint8_t mode;         // fanlogic::Mode
   float trigger;        // warming / cooling: outdoor temperature, C
@@ -38,8 +39,13 @@ struct Last { uint8_t run; uint8_t speed; };
 Last loadLast();
 void saveLast(uint8_t run, uint8_t speed);
 
-bool validPin(int pin);          // a pin that may drive the relay / PWM
-bool validPins(int relay, int pwm);
+// The inverter connection. A new one is used from the next start; with it the fan is saved as
+// stopped and on manual, and newWiring() stays true until the broker holds that too (mqtt.cpp).
+bool wired();                    // the board knows which pins to drive
+void saveWiring(uint8_t w, bool keepMax);   // keepMax: pwmMax is already the one for it
+bool newWiring();
+void wiringKnown();
+
 bool validId(const String &s);   // letters, digits, - and _ (1..23): a name
 
 // The device's own ID from the end of its MAC: "fan-3b02". The MQTT client ID and the network

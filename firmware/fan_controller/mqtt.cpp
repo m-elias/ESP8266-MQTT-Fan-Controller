@@ -8,6 +8,7 @@
 #include "ha_discovery.h"
 #include "settings.h"
 #include "web.h"
+#include "wiring.h"
 #include "src/webui/devlog.h"
 #include "src/webui/ota.h"
 #include "src/webui/restarts.h"
@@ -32,6 +33,10 @@ static uint32_t lastAttempt = 0;
 static uint32_t lastStatus = 0;
 static uint32_t ownerNoted = 0;
 static bool wantOwner = false;          // nobody has marked the name as theirs yet
+static bool othersName = false;         // another unit has: its kept messages are left alone
+static bool wantWiring = false;         // config/wiring on the broker isn't what this board uses
+static bool heardMax = false;           // the broker kept an output at 100 % for this name
+static uint32_t wiringSentAt = 0;       // the new connection's start (below) was sent
 static uint32_t downSince = 0;          // not connected since (0 = connected)
 static int lastRc = 0;
 static bool up = false;                 // connected, as of the last loop() (safe to read from anywhere)
@@ -152,9 +157,9 @@ void pubConfig() {
   if (!can_yield() || !client.connected() || wantTopics) return;
   char j[200], div[12];
   dtostrf(S.kwDiv, 1, 2, div);
-  snprintf(j, sizeof j, "{\"rpin\":%u,\"rhigh\":%u,\"ppin\":%u,\"phigh\":%u,\"pwmtype\":%u,\"pwmmax\":%u,"
+  snprintf(j, sizeof j, "{\"wiring\":%u,\"pwmmax\":%u,"
                         "\"ondelay\":%u,\"resume\":%u,\"kwzero\":%u,\"kwdiv\":%s,\"ha\":%u}",
-           S.relayPin, S.relayHigh, S.pwmPin, S.pwmHigh, S.pwmType, S.pwmMax, S.onDelay, S.resume, S.kwZero, div, S.ha);
+           S.wiring, S.pwmMax, S.onDelay, S.resume, S.kwZero, div, S.ha);
   client.publish(topic("state/config"), j, true);
 }
 
@@ -208,6 +213,18 @@ static void onName(const byte *payload, unsigned int len) {
   reconnect();                                          // subscribe and announce under the new name
 }
 
+// The inverter connection (wiring.h) belongs to the board, so what the broker kept is only taken by a
+// board that has none yet; any other puts its own back. After a change the fan must not start from
+// what was kept for the old one: until the broker has the new start (stopped, manual), kept
+// commands for it are passed over (startsFresh()).
+static void onWiring(int v) {
+  if (FAN_FIXED_WIRING || fan::changingWiring() || v == S.wiring) return;
+  if (catchingUp() && (S.wiring || settings::newWiring())) { wantWiring = true; return; }
+  const char *e = fan::changeWiring(v, catchingUp() && heardMax);
+  if (e) { logf("config/wiring: %s", e); wantWiring = true; }
+}
+static bool startsFresh() { return settings::newWiring() && catchingUp(); }
+
 static float number(const byte *p, unsigned int len) {
   char b[16];
   if (len > sizeof b - 1) len = sizeof b - 1;
@@ -215,13 +232,25 @@ static float number(const byte *p, unsigned int len) {
   return atof(b);
 }
 
+static void clearTopic(const char *t) { client.publish(t, (const uint8_t *)"", 0, true); }
+
 // config/<key>: the fan settings over MQTT (retained), checked like the page's.
 static void onConfig(const char *key, const byte *payload, unsigned int len) {
   const int v = fanlogic::payloadNumber(payload, len);
   const bool on = payload[0] == '1';
-  if (!strcmp(key, "ondelay"))      { fan::cmdOnDelay(v); pubConfig(); return; }
-  if (!strcmp(key, "pwmtype"))      { fan::cmdPwmType(on ? 1 : 0); pubConfig(); return; }
-  if (!strcmp(key, "pwmmax"))       { fan::cmdPwmMax(v); pubConfig(); return; }
+  if (!strcmp(key, "wiring"))       { onWiring(v); return; }
+  // These two are kept under cmd/, where Home Assistant sets them; here they are only passed on.
+  const bool od = !strcmp(key, "ondelay");
+  if (od || !strcmp(key, "pwmmax")) {
+    if (od) fan::cmdOnDelay(v); else if (!startsFresh()) { heardMax = true; fan::cmdPwmMax(v); }
+    char n[8]; utoa(od ? S.onDelay : S.pwmMax, n, 10);
+    client.publish(topic(od ? "cmd/ondelay" : "cmd/pwmmax"), n, true);
+    clearTopic(topic(od ? "config/ondelay" : "config/pwmmax"));
+    pubConfig(); return;
+  }
+  // Up to test-29 the pins were separate settings: clear a kept one.
+  for (const char *k : {"rpin", "rhigh", "ppin", "phigh", "pwmtype"})
+    if (!strcmp(key, k)) { char c[24]; snprintf(c, sizeof c, "config/%s", k); clearTopic(topic(c)); return; }
   if (!strcmp(key, "resume"))       { if (S.resume != on) { S.resume = on; settings::save(); } pubConfig(); return; }
   if (!strcmp(key, "after"))        return;              // no longer a setting: a kept one from before
   if (!strcmp(key, "ha"))           { if (S.ha != on) { S.ha = on; settings::save(); } wantAnnounce = true; pubConfig(); return; }
@@ -246,21 +275,7 @@ static void onConfig(const char *key, const byte *payload, unsigned int len) {
     reconnect();
     return;
   }
-  // Pins: a change restarts the controller (the outputs are set up once, at start-up).
-  if (FAN_FIXED_WIRING && (!strcmp(key, "rpin") || !strcmp(key, "rhigh") || !strcmp(key, "ppin") || !strcmp(key, "phigh"))) return;
-  uint8_t rp = S.relayPin, pp = S.pwmPin; bool rh = S.relayHigh, ph = S.pwmHigh;
-  if (!strcmp(key, "rpin")) rp = v;
-  else if (!strcmp(key, "ppin")) pp = v;
-  else if (!strcmp(key, "rhigh")) rh = on;
-  else if (!strcmp(key, "phigh")) ph = on;
-  else { logf("config/%s: not a setting", key); return; }
-  if (!settings::validPins(rp, pp)) { logf("config/%s refused: pins 4, 5, 12-15, two different", key); return; }
-  if (rp == S.relayPin && pp == S.pwmPin && rh == S.relayHigh && ph == S.pwmHigh) return;
-  S.relayPin = rp; S.pwmPin = pp; S.relayHigh = rh; S.pwmHigh = ph;
-  settings::save();
-  logf("config/%s: pins changed, restarting", key);
-  restarts::because("Pins changed");
-  ota::scheduleRestart(800);
+  logf("config/%s: not a setting", key);
 }
 
 static bool onRename(const char *t, const byte *payload, unsigned int len);
@@ -289,6 +304,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   else if (!strcmp(rest, "owner")) {
     const bool other = len != 4 || memcmp(payload, settings::mac4(), 4);
     wantOwner = false;
+    othersName = other;
     if (other && (!ownerNoted || millis() - ownerNoted > 600000)) {
       ownerNoted = millis() | 1;
       char o[8] = ""; memcpy(o, payload, len < 7 ? len : 7);
@@ -297,6 +313,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   }
   else if (!strcmp(rest, "cmd/run")) {
     const int run = payload[0] == '0' ? 0 : payload[0] == '1' ? 1 : 2;
+    if (run == 1 && startsFresh()) return;
     if (byHand) automode::runByHand(run);
     fan::cmdRun(run);
   }
@@ -310,10 +327,10 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   else if (!strncmp(rest, "cmd2/", 5)) {
     char what[24];
     strlcpy(what, rest + 5, sizeof what);                // rest is in the buffer that publishing uses
+    if (!strcmp(what, "mode") && startsFresh()) return;
     automode::set(what, number(payload, len));
   }
-  else if (!strcmp(rest, "cmd/pwmtype")) fan::cmdPwmType(payload[0] == '0' ? 0 : 1);
-  else if (!strcmp(rest, "cmd/pwmmax"))  fan::cmdPwmMax(v);
+  else if (!strcmp(rest, "cmd/pwmmax"))  { if (!startsFresh()) { heardMax = true; fan::cmdPwmMax(v); } }   // (cmd/pwmtype: the connection sets that now)
   else if (!strcmp(rest, "cmd/pwm"))     fan::cmdPwm(v);
   else if (!strcmp(rest, "cmd/ondelay")) fan::cmdOnDelay(v);
 }
@@ -336,6 +353,7 @@ static uint32_t failedAt = 0;             // a step got no answer: again after R
 static const uint32_t RETRY_RENAME_MS = 10UL * 60 * 1000;
 static const uint32_t SYNC_MS = 15000, LIVE_MS = 6000, QUIET_MS = 3000, SWEEP_MAX_MS = 60000;
 static char owner[8];                   // the mark under the name being looked at
+static int8_t keptType = -1;            // the speed signal its settings are for (wiring.h), -1 = not known
 static uint8_t nStatus = 0;             // status messages heard there: more than the kept one = a live unit
 static uint16_t nFound = 0;
 static String oldN;                     // the name being cleared up
@@ -346,8 +364,6 @@ static const char *under(const String &name, const char *sub) {
   snprintf(t, sizeof t, "%s/%s/%s", S.prefix.c_str(), name.c_str(), sub);
   return t;
 }
-static void clearTopic(const char *t) { client.publish(t, (const uint8_t *)"", 0, true); }
-
 static void go(Step s) {
   step = s; stepAt = heardAt = millis();
   synced = false;
@@ -374,6 +390,8 @@ static bool onRename(const char *t, const byte *payload, unsigned int len) {
     memcpy(owner, payload, len < sizeof owner ? len : sizeof owner - 1);
   } else if (looking) {
     if (!strcmp(rest, "msg/msg")) nStatus++; else nFound++;
+    if (!strcmp(rest, "cmd/pwmtype")) keptType = payload[0] != '0';       // the old sketch's
+    if (!strcmp(rest, "config/wiring")) { const int w = fanlogic::payloadNumber(payload, len); if (w > 0 && w < wiring::COUNT) keptType = wiring::LIST[w].speedType; }
   } else if (step == Step::Sweep) {
     char c[112];                        // t is in the buffer that publishing uses
     strlcpy(c, t, sizeof c);
@@ -386,7 +404,7 @@ static bool onRename(const char *t, const byte *payload, unsigned int len) {
 
 // Connected with a new name: first see what is there already.
 static void look() {
-  owner[0] = 0; nStatus = 0; nFound = 0;
+  owner[0] = 0; nStatus = 0; nFound = 0; keptType = -1;
   for (const char *k : {"owner", "msg/msg", "cmd/#", "cmd2/#", "config/#"}) client.subscribe(topic(k), 0);
   go(Step::Look);
 }
@@ -401,21 +419,15 @@ static void carryOver() {
   put("cmd/run", fan::commandedOn());
   put("cmd/speed", st.speed);
   put("cmd/pwm", st.pwm);
-  for (const char *k : {"cmd/pwmtype", "cmd/pwmmax", "cmd/ondelay", "cmd/reboot", "cmd/webui"}) clearTopic(topic(k));   // config/... has them
+  for (const char *k : {"cmd/pwmtype", "cmd/reboot", "cmd/webui", "config/pwmmax", "config/ondelay"}) clearTopic(topic(k));   // cmd/... has the last two
   put("cmd2/mode", S.mode);
   put("cmd2/triggertemp", S.trigger, 1);
   put("cmd2/dryingspdfactor", S.dryFactor);
   put("cmd2/minspddrying", S.dryMin);
   put("cmd2/maxspddrying", S.dryMax);
-  if (!FAN_FIXED_WIRING) {
-    put("config/rpin", S.relayPin);
-    put("config/rhigh", S.relayHigh);
-    put("config/ppin", S.pwmPin);
-    put("config/phigh", S.pwmHigh);
-  }
-  put("config/pwmtype", S.pwmType);
-  put("config/pwmmax", S.pwmMax);
-  put("config/ondelay", S.onDelay);
+  if (S.wiring) put("config/wiring", S.wiring);
+  put("cmd/pwmmax", S.pwmMax);
+  put("cmd/ondelay", S.onDelay);
   put("config/resume", S.resume);
   put("config/kwzero", S.kwZero);
   put("config/kwdiv", S.kwDiv, 2);
@@ -442,6 +454,8 @@ static void takeOver() {
       carryOver();
       logf("settings written to %s/%s/...", S.prefix.c_str(), settings::topicName());
     } else logf("taking over the settings under %s/%s/...", S.prefix.c_str(), settings::topicName());
+    // Its output at 100 % was for the other kind of speed signal: far too fast or slow with this one.
+    if (S.wiring && keptType >= 0 && keptType != S.pwmType) { put("cmd/pwmmax", S.pwmMax); clearTopic(topic("config/pwmmax")); }
     if (!isOurs() && settings::validId(owner)) {
       // The unit that had the name is gone: its own entries go too. Should it come back, it makes them again.
       logf("replaces unit %s, which is off", owner);
@@ -530,8 +544,28 @@ static void renameLoop() {
   }
 }
 
+// Once what the broker kept is in: what it should hold about the inverter connection.
+static void wiringLoop() {
+  if (wantTopics || catchingUp() || fan::changingWiring()) return;
+  if (settings::newWiring() && !othersName) {
+    if (!wiringSentAt) {
+      put("cmd/run", fan::commandedOn());
+      put("cmd2/mode", S.mode);
+      put("cmd/pwmmax", S.pwmMax);
+      wantWiring = true;
+      wiringSentAt = millis() | 1;
+    } else if (millis() - wiringSentAt > CATCH_UP_MS) { settings::wiringKnown(); wiringSentAt = 0; }   // still connected: it has arrived
+  }
+  if (wantWiring) {
+    wantWiring = false;
+    if (!othersName) put("config/wiring", S.wiring);
+  }
+}
+
 static void startTopics() {
   wantTopics = false;
+  othersName = wantWiring = heardMax = false;
+  wiringSentAt = 0;
   connectedAt = millis();                                    // what the broker kept comes from here on
   wantOwner = S.name.length() > 0;
   client.subscribe(topic("cmd/#"), 1);
@@ -647,6 +681,7 @@ void loop() {
     if (!wantReconnect && client.connected()) {
       if (wantTopics && step == Step::Idle && millis() - connectedAt >= NAME_WAIT_MS) startTopics();
       if (wantOwner && !catchingUp()) { wantOwner = false; pubOwner(); }
+      wiringLoop();
       renameLoop();
     }
     if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in

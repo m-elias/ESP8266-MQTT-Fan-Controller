@@ -4,7 +4,10 @@
 #include "settings.h"
 #include "mqtt.h"
 #include "board.h"
+#include "wiring.h"
 #include "src/webui/devlog.h"
+#include "src/webui/ota.h"
+#include "src/webui/restarts.h"
 extern "C" {
 #include <user_interface.h>   // rst_info, REASON_*
 }
@@ -23,6 +26,7 @@ static bool resuming = false;            // about to start from the state saved 
 static bool lastDirty = false;
 static uint32_t lastDirtyAt = 0;
 static uint32_t ledAt = 0;
+static bool changing = false;            // another inverter connection is saved: nothing may start before the restart
 
 static uint32_t onDelayMs() { return (uint32_t)S.onDelay * 1000UL; }
 static void noteSpeed() { if (relayOn) recent.add(pwmCmd, millis(), onDelayMs()); }
@@ -30,6 +34,7 @@ static void noteSpeed() { if (relayOn) recent.add(pwmCmd, millis(), onDelayMs())
 static uint32_t offDelayMs() { return !FAN_HAS_SPEED ? max(onDelayMs(), fanlogic::MIN_OFF_MS) : fanlogic::lockoutMs(recent.get(pwmCmd), S.pwmMax, onDelayMs()); }
 
 static void setRelayPin(bool on) {
+  if (!settings::wired()) return;
   digitalWrite(S.relayPin, on == S.relayHigh ? HIGH : LOW);
   if (on && !relayOn) recent.start(millis());
   relayOn = on;
@@ -93,13 +98,13 @@ static void markLast() { rtcSave(); lastDirty = true; lastDirtyAt = millis(); }
 
 // PWM pin output for a value 0..1023
 static void writePwm(int v) {
-  if (!FAN_HAS_SPEED) return;
+  if (!FAN_HAS_SPEED || !settings::wired() || changing) return;
   if (S.pwmType == 0) {                    // frequency: value*2 Hz at 50 %, the inverter divides by 20
     if (v == 0) analogWrite(S.pwmPin, 0);
     else { analogWriteFreq(v * 2); analogWrite(S.pwmPin, 511); }
   } else {                                 // analog: duty cycle
     analogWriteFreq(1000);
-    analogWrite(S.pwmPin, S.pwmHigh ? v : 1023 - v);
+    analogWrite(S.pwmPin, v);
   }
 }
 
@@ -131,8 +136,10 @@ void begin() {
   const bool keepRelay = was && r.run && (r.relay & 1) && heldPin == S.relayPin && !!(r.relay & 2) == S.relayHigh;
   if (heldPin >= 0 && heldPin != S.relayPin) pinMode(heldPin, INPUT);   // the wiring was changed: let go of the old pin
   setRelayPin(keepRelay);
-  pinMode(S.relayPin, OUTPUT);
-  if (FAN_HAS_SPEED) pinMode(S.pwmPin, OUTPUT);
+  if (settings::wired()) {                 // else every pin stays an input, as earlyPins() left it
+    pinMode(S.relayPin, OUTPUT);
+    if (FAN_HAS_SPEED) pinMode(S.pwmPin, OUTPUT);
+  } else devlog::add("fan", "no inverter connection chosen yet: the fan can't be run");
   if (FAN_STATUS_LED_PIN >= 0) { pinMode(FAN_STATUS_LED_PIN, OUTPUT); digitalWrite(FAN_STATUS_LED_PIN, HIGH); }
   if (FAN_CMD_LED_PIN >= 0) pinMode(FAN_CMD_LED_PIN, OUTPUT);
   cmdLed(false);
@@ -140,7 +147,9 @@ void begin() {
   // after a power failure the fan waits the full delay before it may start
   lockActive = !keepRelay; lockStart = millis(); lockLen = (uint32_t)S.onDelay * 1000UL;
   if (lockLen < fanlogic::MIN_OFF_MS) lockLen = fanlogic::MIN_OFF_MS;
-  if (was && r.run) {                      // carry on: the speed now, the relay at once or after its delay
+  if (!settings::wired()) {
+    // nothing to carry on with
+  } else if (was && r.run) {                      // carry on: the speed now, the relay at once or after its delay
     commanded = true;
     speedCmd = r.speed;
     pwmCmd = fanlogic::speedToPwm(speedCmd, S.pwmMax);
@@ -192,7 +201,7 @@ void cmdRun(int v) {
     setRelayPin(false);
     cmdLed(false);
     markLast();
-  } else if (v == 1) {
+  } else if (v == 1 && settings::wired() && !changing) {
     commanded = true;                    // loop() switches the relay on once the delay is over
     cmdLed(true);
     markLast();
@@ -208,13 +217,6 @@ void cmdSpeed(int pct) {
 }
 
 void cmdPwm(int v) { setPwm(v); }
-
-void cmdPwmType(int t) {
-  const uint8_t nt = t ? 1 : 0;
-  if (nt != S.pwmType) { if (FAN_HAS_SPEED) analogWrite(S.pwmPin, 0); S.pwmType = nt; settings::save(); }
-  pubInt("state/pwmtype", S.pwmType);
-  applySpeed(true);
-}
 
 void cmdPwmMax(int v) {
   v = constrain(v, 0, 1023);
@@ -238,12 +240,26 @@ void publishState() {
   pubInt("state/ondelay", S.onDelay);
 }
 
-void settingsChanged() {
-  if (S.pwmMax < pwmCmd) pwmCmd = S.pwmMax;
-  applySpeed(true);
-  pubInt("state/pwmtype", S.pwmType);
-  pubInt("state/pwmmax", S.pwmMax);
-  pubInt("state/ondelay", S.onDelay);
+bool changingWiring() { return changing; }
+const char *changeWiring(int w, bool keepMax) {
+  if (FAN_FIXED_WIRING) return "This board's relay is its own: nothing to choose.";
+  if (w < 0 || w >= wiring::COUNT) return "No such inverter connection.";
+  if (changing) return "Already changing: the controller is restarting.";
+  if (w == S.wiring) return nullptr;
+  if (commanded || relayOn) return "Stop the fan first: the inverter connection can't be changed while it runs.";
+  changing = true;
+  if (settings::wired()) {                 // the run output stays at "off" until the restart lets go of it
+    setRelayPin(false);
+    if (FAN_HAS_SPEED) analogWrite(S.pwmPin, 0);
+  }
+  lastDirty = false;
+  rtcSave();
+  settings::saveWiring(w, keepMax);
+  char b[96]; snprintf(b, sizeof b, "inverter connection: %s. Restarting, stopped", wiring::LIST[w].name);
+  devlog::add("fan", b);
+  restarts::because("Inverter connection changed");
+  ota::scheduleRestart(800);
+  return nullptr;
 }
 
 void loop() {

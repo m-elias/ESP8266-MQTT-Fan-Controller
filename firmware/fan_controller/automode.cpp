@@ -84,6 +84,7 @@ const char *note() {
 }
 
 void loop() {
+  if (!settings::wired() || fan::changingWiring()) return;
   if (S.mode == fanlogic::MANUAL || millis() - lastRun < EVERY_MS) return;
   // Only with the broker there: what it holds must stay what the fan is doing.
   if (!mqtt::connected() || mqtt::catchingUp() || !haveTemp()) return;

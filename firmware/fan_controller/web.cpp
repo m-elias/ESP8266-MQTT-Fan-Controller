@@ -18,6 +18,8 @@
 #include "fan.h"
 #include "automode.h"
 #include "mqtt.h"
+#include "board.h"
+#include "wiring.h"
 #include "src/webui/webui.h"
 #include "src/webui/net.h"
 #include "src/webui/ota.h"
@@ -85,7 +87,7 @@ static const char STYLE[] PROGMEM =
   "h1{font-size:22px;margin:4px 0 12px}h1 small{color:#6b7280;font-size:15px;font-weight:normal}"
   "h2{font-size:17px;margin:20px 0 8px}section{background:#fff;border-radius:8px;padding:10px 14px;margin:10px 0}"
   "table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:4px 6px;border-bottom:1px solid #eef0f3;vertical-align:top}"
-  "th{color:#6b7280;font-weight:normal;width:38%}input{font:inherit;padding:7px;width:100%;box-sizing:border-box;margin:3px 0 8px;"
+  "th{color:#6b7280;font-weight:normal;width:38%}input,select{font:inherit;padding:7px;width:100%;box-sizing:border-box;margin:3px 0 8px;"
   "border:1px solid #cfd4da;border-radius:6px}button{font:inherit;padding:8px 14px;border:0;border-radius:6px;background:#2f6fb2;"
   "color:#fff;margin:2px 4px 2px 0}button.alt{background:#6b7280}button.bad{background:#b83b3b}"
   "pre{white-space:pre-wrap;font-size:12px;margin:0}.note{padding:8px 12px;border-radius:6px;background:#dff3e4}"
@@ -159,6 +161,18 @@ static bool piece(int i, String &o, bool setup, bool signedIn) {
       o += row("Outside", automode::haveTemp() ? String(automode::temp(), 1) + " &deg;C" + (automode::haveHum() ? ", " + String(automode::hum(), 0) + " %" : String("")) : String("no reading"));
       o += row("Power", (S.kwDiv > 0 ? String(mqtt::kw(), 1) + " kW, " : String("")) + "reading " + String(mqtt::powerReading()));
       o += F("</table></section>");
+      if (!FAN_FIXED_WIRING) {
+        o += F("<section><h2>Inverter connection</h2>");
+        if (!S.wiring) o += F("<p class='note bad'>Not chosen yet: the fan can't run.</p>");
+        if (fan::commandedOn()) o += String("<p>") + wiring::LIST[S.wiring].name + F("</p><p class=hint>Stop the fan to change it.</p>");
+        else {
+          o += F("<form method=post action=/wiring><select name=w>");
+          for (uint8_t k = 0; k < wiring::COUNT; k++)
+            o += String("<option value=") + String(k) + (k == S.wiring ? " selected>" : ">") + wiring::LIST[k].name + "</option>";
+          o += F("</select><button>Save</button></form><p class=hint>A change restarts the controller with the fan stopped and the mode on manual.</p>");
+        }
+        o += F("</section>");
+      }
       return true;
     }
     case 3: {
@@ -300,6 +314,15 @@ static void addRoutes() {
     if (n == settings::deviceId()) n = "";
     if (!settings::setName(n, true)) note("Name: letters, numbers, - and _ (up to 23).", true);
     else { note(n.length() ? "Name saved: topics " + S.prefix + "/" + n + "/..." : String("Name cleared: the device ID is used.")); mqtt::nameChanged(); }
+    webui::redirect(r, "/");
+  });
+  sv.on("/wiring", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!admin(r)) { webui::redirect(r, "/"); return; }
+    const String w = arg(r, "w");
+    const bool same = w.length() && w.toInt() == S.wiring;
+    const char *e = w.length() ? fan::changeWiring(w.toInt()) : "Choose an inverter connection.";
+    if (e) note(e, true);
+    else note(same ? "That is the connection in use." : "Saved. Restarting: open this page again in a moment.");
     webui::redirect(r, "/");
   });
   sv.on("/scan", HTTP_GET, [](AsyncWebServerRequest *r) {          // {"scanning":true} until it's done

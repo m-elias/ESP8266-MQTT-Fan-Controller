@@ -72,5 +72,28 @@ struct Print {
 struct Stream : Print { virtual int available() = 0; virtual int read() = 0; virtual int peek() = 0; };
 struct SerialShim : Print { size_t write(uint8_t) override { return 1; } using Print::write; };
 extern SerialShim Serial;
-struct EspShim { uint32_t getChipId(); };
+struct rst_info { uint32_t reason; };
+struct EspShim {
+  uint32_t getChipId();
+  const rst_info *getResetInfoPtr();
+  bool rtcUserMemoryRead(uint32_t word, uint32_t *p, size_t n);
+  bool rtcUserMemoryWrite(uint32_t word, uint32_t *p, size_t n);
+};
 extern EspShim ESP;
+
+// The pins: every change a wire would see is printed ("PIN 12 HIGH"). They and the RTC memory live in
+// files, so that they outlast a restart; a "power cut" clears them (board_main.cpp).
+#define INPUT 0
+#define OUTPUT 1
+#define A0 17
+void pinMode(uint8_t pin, uint8_t mode);
+void digitalWrite(uint8_t pin, uint8_t v);
+int digitalRead(uint8_t pin);
+void analogWrite(uint8_t pin, int v);
+void analogWriteFreq(uint32_t hz);
+inline void analogWriteRange(int) {}
+extern uint32_t GPE, GPO, GPI, pinFn[17];
+#define GPF(p) pinFn[p]
+#define GPFFS(x) (x)
+#define GPFFS_GPIO(p) 3
+template <class A, class B> typename std::common_type<A, B>::type max(A a, B b) { return a > b ? a : b; }

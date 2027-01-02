@@ -37,15 +37,31 @@ is not touched. A unit without a name that gets one already in use on the broker
 the settings kept there instead, and removes the old unit's `dev/<mac>` entries and Home Assistant device.
 What is still to do is kept in flash, so after a power cut it goes on at the next connection. It only removes topics
 whose retained `owner` is the unit itself, and if the new name is in use by a unit that is on, it writes nothing there
-but its state, and warns. `make -C tests/host rename` tries all this against a test broker.
+but its state, and warns. `make -C tests/host rename` tries all this, and the inverter connection, against a test broker.
 
 ## MQTT topics
-`farm/fans/<name>/cmd/{run,speed,pwm,pwmtype,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
+`farm/fans/<name>/cmd/{run,speed,pwm,pwmmax,ondelay,webui}`, `.../state/{run,speed,pwm,pwmtype,pwmmax,ondelay,power,config,webui}`,
 `.../cmd/reboot` (`1`, unretained), `.../cmd2/{mode,triggertemp,dryingspdfactor,minspddrying,maxspddrying}` with a `state/...` for each,
 `.../state/{kw,rssi}`, `.../msg/{msg,id}` (will: `Not connected!`).
 The old sketch's `farm/fans/allfans/...` topics are ignored.
-Fan settings, retained: `.../config/{rpin,rhigh,ppin,phigh,pwmtype,pwmmax,ondelay,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (a pin change restarts).
+Fan settings, retained: `.../config/{wiring,resume,kwzero,kwdiv,ha,temptopic,humtopic}` (`wiring`: below).
 `.../cmd/webui`: `1` turns the web page on, `0` off. Send it unretained.
+
+## Inverter connection (`config/wiring`)
+One choice, in Home Assistant, on the web page or over MQTT, sets the pins, their direction and the kind of speed signal.
+
+| | Run | Speed | Output at 100 % |
+|---|---|---|---|
+| 0 | not chosen | | |
+| 1 | D6, on when High | D7, pulses | 600 (1200 Hz, 60 Hz at the inverter) |
+| 2 | D6, on when High | D7, analog (PWM) | 1023 |
+| 3 | D5, on when **Low** | D6, pulses | 600 |
+
+Until one is chosen every pin stays an input and run commands do nothing. A change is refused while the fan runs or waits to start.
+Otherwise the board restarts with the new one, always stopped and on manual: what the broker kept for the old one is replaced, so a change
+never starts a fan. The choice belongs to the board: one kept on the broker is only taken by a board that has none
+(a replacement, which then also comes up stopped). A board from before test-30 keeps the pins it had set, if they are in this list.
+New ones go at the end of `wiring.h`.
 
 ## Automatic modes (`cmd2/mode`)
 0 manual, 1 warming (run while it's warmer outside than the trigger), 2 cooling (run while it's colder), 3 drying (sets
@@ -57,8 +73,7 @@ against the mode puts it on manual, so a stop stays a stop.
 ## Home Assistant
 Each fan announces itself (MQTT discovery), so it appears there by itself about 5 seconds after it connects. Home Assistant must use the same broker. It knows a unit by the end of its MAC: "Name in topics" on
 the device's page gives it its name (the same retained `dev/<3b02>/name`) and it stays the same device. A replacement
-board is a new device there; switch the old board off, give the new one its name, and it takes over its topics and settings. The pins are there too, disabled until
-switched on. `config/ha` = `0` takes the fan out of Home Assistant.
+board is a new device there; switch the old board off, give the new one its name, and it takes over its topics and settings. "Inverter connection" is there too. `config/ha` = `0` takes the fan out of Home Assistant.
 
 ### Dashboard that lists the fans by itself
 `homeassistant/farm-fans.js` makes a page with each fan's everyday settings; a new fan shows up by itself. In Home
@@ -70,15 +85,12 @@ fan's device page, which its heading on the dashboard opens.
 ## Moving a fan over from the old sketch
 Turn off that fan's Node-RED automation first (its `cmd2/#` and `state/run` inputs), or both will control it.
 
-**Pins first, on the bench, with the board not connected to the fan.** A new board uses D6 (on when High) for the relay and
-D7 for the speed. Until its pins are set, a fan wired differently gets the wrong signals. e4kFan's start input is on D5 and
-starts the fan when **Low**: set `config/rhigh` = `0` first, then `config/rpin` = `14`, then `config/ppin` = `12`, each after the
-restart of the one before. The other way round, D5 would be held Low (fan on) for a moment. Then check D5 is High
-with the fan off, and only then connect it. The Sonoff POW and ESP-01 have no pin settings.
+**Choose the inverter connection first, on the bench, with the board not connected to the fan.** Check with a meter that
+the run output is off with the fan off, and only then connect it. Then give the unit the fan's name: that brings its
+kept commands along, `cmd/run` too, so if that says `1`, the fan starts once the start delay is over. (The other way round,
+name first, it comes up stopped.) The Sonoff POW and ESP-01 have nothing to choose.
 
-A name already in use brings its kept commands along, `cmd/run` too: if that says `1`, the fan starts once the start delay is over.
-
-| ID | Board | Relay | Speed |
+| ID | Board | Run | Speed |
 |---|---|---|---|
 | 11kFan, 6500Fan, 57-3Fan | NodeMCU | D6, on when High | D7 |
 | e4kFan | NodeMCU | D5, on when Low | D6 |

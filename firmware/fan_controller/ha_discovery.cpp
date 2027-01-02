@@ -3,6 +3,7 @@
 // Home Assistant knows a unit by the end of its MAC, so giving it a name (or another one) keeps
 // the same device there, with its history, and only moves the topics.
 #include "ha_discovery.h"
+#include "wiring.h"
 
 namespace ha {
 
@@ -29,17 +30,6 @@ static void number(Print &o, const Info &i, bool &first, const char *key, const 
   if (unit[0]) o.printf_P(PSTR(",\"unit_of_measurement\":\"%s\""), unit);
   if (config) o.print(F(",\"entity_category\":\"config\""));
   o.print('}');
-}
-
-static void pin(Print &o, const Info &i, bool &first, const char *key, const char *name, bool gpio) {
-  char sub[24];
-  entity(o, i, first, key, "select", name);
-  snprintf(sub, sizeof sub, "config/%s", key); topic(o, i, "command_topic", sub);
-  topic(o, i, "state_topic", "state/config");
-  if (gpio) o.printf_P(PSTR(",\"options\":[\"4\",\"5\",\"12\",\"13\",\"14\",\"15\"],\"value_template\":\"{{ value_json.%s }}\""), key);
-  else o.printf_P(PSTR(",\"options\":[\"Low\",\"High\"],\"command_template\":\"{{ ['Low','High'].index(value) }}\","
-                       "\"value_template\":\"{{ ['Low','High'][value_json.%s] }}\""), key);
-  o.print(F(",\"entity_category\":\"config\",\"enabled_by_default\":false,\"retain\":true}"));
 }
 
 void write(Print &o, const Info &i) {
@@ -85,11 +75,6 @@ void write(Print &o, const Info &i) {
   // set-up, on the device's page only
   number(o, i, first, "ondelay", "Start delay", 5, 120, "1", "s", "cmd", true);
   if (i.hasSpeed) {
-    entity(o, i, first, "pwmtype", "select", "Speed output");
-    topic(o, i, "command_topic", "cmd/pwmtype");
-    topic(o, i, "state_topic", "state/pwmtype");
-    o.print(F(",\"options\":[\"Frequency\",\"Analog\"],\"command_template\":\"{{ ['Frequency','Analog'].index(value) }}\","
-              "\"value_template\":\"{{ ['Frequency','Analog'][value | int(0)] }}\",\"entity_category\":\"config\",\"retain\":true}"));
     number(o, i, first, "pwmmax", "Output at 100 % speed", 0, 1023, "1", "", "cmd", true);
   }
   number(o, i, first, "kwzero", "Power reading with fan off", 0, 1023, "1", "", "config", true);
@@ -110,15 +95,20 @@ void write(Print &o, const Info &i) {
   topic(o, i, "state_topic", "state/config");
   o.print(F(",\"value_template\":\"{{ value_json.resume }}\",\"payload_on\":\"1\",\"payload_off\":\"0\",\"entity_category\":\"config\",\"retain\":true}"));
 
-  // Wiring: hidden until switched on in Home Assistant, as a change restarts the controller
-  if (i.hasPins) {
-    pin(o, i, first, "rpin", "Relay pin", true);
-    pin(o, i, first, "rhigh", "Relay on when", false);
+  // Refused while the fan runs: the unit then puts the old choice back
+  if (i.hasWiring) {
+    entity(o, i, first, "wiring", "select", "Inverter connection");
+    topic(o, i, "command_topic", "config/wiring");
+    topic(o, i, "state_topic", "state/config");
+    for (uint8_t pass = 0; pass < 3; pass++) {
+      o.print(pass == 0 ? F(",\"options\":[") : pass == 1 ? F(",\"command_template\":\"{{ [") : F(",\"value_template\":\"{{ ["));
+      for (uint8_t k = 0; k < wiring::COUNT; k++) o.printf_P(pass ? PSTR("%s'%s'") : PSTR("%s\"%s\""), k ? "," : "", wiring::LIST[k].name);
+      o.print(pass == 0 ? F("]") : pass == 1 ? F("].index(value) }}\"") : F("][value_json.wiring] }}\""));
+    }
+    o.print(F(",\"icon\":\"mdi:connection\",\"entity_category\":\"config\",\"retain\":true}"));
   }
-  if (i.hasSpeed) {
-    pin(o, i, first, "ppin", "Speed pin", true);
-    pin(o, i, first, "phigh", "Analog output on when", false);
-  }
+  // Up to test-29: an entry with only a platform takes it out of Home Assistant
+  if (i.hasSpeed) for (const char *k : {"pwmtype", "rpin", "rhigh", "ppin", "phigh"}) o.printf_P(PSTR(",\"%s\":{\"platform\":\"select\"}"), k);
 
   entity(o, i, first, "reboot", "button", "Restart controller");
   topic(o, i, "command_topic", "cmd/reboot");

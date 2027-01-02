@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "settings.h"
 #include "board.h"
+#include "wiring.h"
 #include "app_config.h"   // FAN_MQTT_* (secrets.h)
 #include "src/webui/platform.h"   // Preferences (on the ESP8266, a stand-in on LittleFS)
 
@@ -8,12 +9,40 @@ namespace settings {
 
 Settings S;
 
-bool validPin(int pin) {
-  static const uint8_t pins[] = FAN_PINS;
-  for (uint8_t p : pins) if (p == pin) return true;
-  return false;
+static bool s_newWiring = false;
+bool wired() { return FAN_FIXED_WIRING || S.wiring; }
+bool newWiring() { return s_newWiring; }
+void wiringKnown() {
+  s_newWiring = false;
+  Preferences p;
+  p.begin("fan", false); p.remove("wnew"); p.end();
 }
-bool validPins(int relay, int pwm) { return validPin(relay) && (!FAN_HAS_SPEED || (validPin(pwm) && pwm != relay)); }
+void saveWiring(uint8_t w, bool keepMax) {
+  const wiring::Package &k = wiring::LIST[w];
+  if (!keepMax && (!S.wiring || k.speedType != S.pwmType)) S.pwmMax = k.speedMax;   // the other kind's would be far off
+  S.mode = 0;
+  // In this order, so that a power cut in between leaves a stopped fan, never the new pins with an old run command.
+  saveLast(0, loadLast().speed);
+  Preferences p;
+  p.begin("fan", false);
+  p.putBool("wnew", true);
+  p.putUChar("mode", S.mode);
+  p.putUShort("pwmmax", S.pwmMax);
+  p.putUChar("wiring", w);
+  p.end();
+}
+
+// Up to test-29 the pins were separate settings: the connection they make up, if it is one of the list.
+static uint8_t oldWiring(Preferences &p) {
+  if (!p.isKey("rpin")) return 0;
+  const uint8_t run = p.getUChar("rpin", 0), speed = p.getUChar("ppin", 0), type = p.getUChar("pwmtype", 0) ? 1 : 0;
+  if (type && !p.getBool("phigh", true)) return 0;
+  for (uint8_t i = 1; i < wiring::COUNT; i++) {
+    const wiring::Package &k = wiring::LIST[i];
+    if (k.runPin == run && k.runHigh == p.getBool("rhigh", true) && k.speedPin == speed && k.speedType == type) return i;
+  }
+  return 0;
+}
 
 bool validId(const String &s) {
   if (s.length() < 1 || s.length() > 23) return false;
@@ -109,14 +138,21 @@ void begin() {
   S.user      = p.getString("user", FAN_MQTT_USER);
   S.pw        = p.getString("pw", FAN_MQTT_PASS);
   S.prefix    = p.getString("prefix", FAN_MQTT_PREFIX);
-  S.pwmType   = p.getUChar("pwmtype", 0) ? 1 : 0;
   S.pwmMax    = constrain((int)p.getUShort("pwmmax", 300), 0, 1023);
   S.onDelay   = constrain((int)p.getUChar("ondelay", FAN_DEFAULT_ONDELAY), 5, 120);
   S.resume    = p.getBool("resume", true);
-  S.relayPin  = p.getUChar("rpin", FAN_DEFAULT_RELAY_PIN);
-  S.relayHigh = p.getBool("rhigh", FAN_DEFAULT_RELAY_HIGH);
-  S.pwmPin    = p.getUChar("ppin", FAN_DEFAULT_PWM_PIN);
-  S.pwmHigh   = p.getBool("phigh", FAN_DEFAULT_PWM_HIGH);
+  S.relayPin  = FAN_DEFAULT_RELAY_PIN;
+  S.relayHigh = FAN_DEFAULT_RELAY_HIGH;
+  S.pwmPin    = FAN_DEFAULT_PWM_PIN;
+  S.pwmType   = 0;
+  S.wiring    = 0;
+  if (!FAN_FIXED_WIRING) {
+    S.wiring = p.isKey("wiring") ? p.getUChar("wiring", 0) : oldWiring(p);
+    if (S.wiring >= wiring::COUNT) S.wiring = 0;
+    const wiring::Package &k = wiring::LIST[S.wiring];
+    S.relayPin = k.runPin; S.relayHigh = k.runHigh; S.pwmPin = k.speedPin; S.pwmType = k.speedType;
+  }
+  s_newWiring = p.getBool("wnew", false);
   S.ha        = p.getBool("ha", true);
   S.mode      = p.getUChar("mode", 0);
   if (S.mode > 3) S.mode = 0;
@@ -129,24 +165,15 @@ void begin() {
   S.kwZero    = p.getUShort("kwz", 0);
   S.kwDiv     = p.getFloat("kwd", 0);
   p.end();
-  if (FAN_FIXED_WIRING) S.relayHigh = FAN_DEFAULT_RELAY_HIGH;
-  if (!validPins(S.relayPin, S.pwmPin)) {
-    S.relayPin = FAN_DEFAULT_RELAY_PIN; S.pwmPin = FAN_DEFAULT_PWM_PIN;
-  }
 }
 
-// The fan settings (the broker is saveBroker()'s, the name setName()'s).
+// The fan settings (the broker is saveBroker()'s, the name setName()'s, the connection saveWiring()'s).
 void save() {
   Preferences p;
   p.begin("fan", false);
-  p.putUChar("pwmtype", S.pwmType);
   p.putUShort("pwmmax", S.pwmMax);
   p.putUChar("ondelay", S.onDelay);
   p.putBool("resume", S.resume);
-  p.putUChar("rpin", S.relayPin);
-  p.putBool("rhigh", S.relayHigh);
-  p.putUChar("ppin", S.pwmPin);
-  p.putBool("phigh", S.pwmHigh);
   p.putBool("ha", S.ha);
   p.putUChar("mode", S.mode);
   p.putFloat("trig", S.trigger);

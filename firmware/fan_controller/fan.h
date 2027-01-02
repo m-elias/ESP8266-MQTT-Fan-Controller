@@ -22,14 +22,15 @@ bool commandedOn();  // told to run (running, or waiting for the delay)
 void cmdRun(int v);          // 0 stop, 1 run, anything else: report the state
 void cmdSpeed(int pct);      // 0..100 %
 void cmdPwm(int v);          // straight to the output, 0..pwmMax
-void cmdPwmType(int t);      // 0 frequency, 1 analog
 void cmdPwmMax(int v);       // 0..1023
 void cmdOnDelay(int s);      // 5..120 s
 
 // Publish the state topics (not the cmd ones: those are the broker's to hold), e.g. after connecting.
 void publishState();
 
-// After settings changed on the web page: apply them to the outputs.
-void settingsChanged();
+// Another inverter connection (wiring.h). Only with the fan stopped; it lets go of the outputs and
+// restarts the board, which comes up stopped. Returns what is wrong, or null (changed, or the same).
+const char *changeWiring(int w, bool keepMax = false);
+bool changingWiring();       // ... about to restart
 
 }  // namespace fan
