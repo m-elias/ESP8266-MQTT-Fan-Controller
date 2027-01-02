@@ -72,6 +72,9 @@ struct Waiting { char sub[24], payload[12]; };
 static Waiting waiting[12];
 static uint8_t nWaiting = 0;
 
+// Connected, but the unit's own topics aren't in use yet: it may still hear its name (connectNow()).
+static bool wantTopics = false;
+
 void pub(const char *sub, const char *payload) {
   if (!can_yield()) {
     if (!up) return;
@@ -82,7 +85,7 @@ void pub(const char *sub, const char *payload) {
     }
     return;
   }
-  if (!client.connected()) return;
+  if (!client.connected() || wantTopics) return;         // startTopics() sends the whole state
   client.publish(topic(sub), payload, true);
   Serial.printf("\r\nMqtt out [%s] >%s<", topic(sub), payload);
 }
@@ -145,7 +148,7 @@ static void pubStatus() {
 
 // The fan settings that come over config/..., as one retained JSON.
 void pubConfig() {
-  if (!can_yield() || !client.connected()) return;
+  if (!can_yield() || !client.connected() || wantTopics) return;
   char j[200], div[12];
   dtostrf(S.kwDiv, 1, 2, div);
   snprintf(j, sizeof j, "{\"rpin\":%u,\"rhigh\":%u,\"ppin\":%u,\"phigh\":%u,\"pwmtype\":%u,\"pwmmax\":%u,"
@@ -307,8 +310,7 @@ static void onMessage(char *t, byte *payload, unsigned int len) {
   else if (!strcmp(rest, "cmd/ondelay")) fan::cmdOnDelay(v);
 }
 
-static bool wantTopics = false;                           // connected, the unit's own topics not subscribed yet
-static void subscribeTopics() {
+static void startTopics() {
   wantTopics = false;
   client.subscribe(topic("cmd/#"), 1);
   client.subscribe(topic("config/#"), 1);
@@ -316,6 +318,7 @@ static void subscribeTopics() {
   client.subscribe(topic("cmd2/#"), 1);
   if (S.tempTopic.length()) client.subscribe(S.tempTopic.c_str());
   if (S.humTopic.length()) client.subscribe(S.humTopic.c_str());
+  pubAllState();
 }
 
 static void connectNow() {
@@ -334,14 +337,14 @@ static void connectNow() {
       client.publish(devTopic("name"), S.name.c_str(), true);
     }
     client.subscribe(devTopic("name"), 1);
-    // No name saved: the broker may be about to send one. First hear it, so that commands kept
-    // under the device ID (from before it was named) can't start a fan that has a name by now.
-    wantTopics = true;
-    if (S.name.length()) subscribeTopics();
     connectedAt = millis();
     up = true;
     wantAnnounce = true;
-    pubAllState();
+    // No name saved: the broker may be about to send one. First hear it, so that commands kept
+    // under the device ID (from before it was named) can't start a fan that has a name by now,
+    // and nothing about this fan is left behind under that ID.
+    wantTopics = true;
+    if (S.name.length()) startTopics();
     lastStatus = millis();
   } else {
     lastRc = client.state() ? client.state() : -1;
@@ -416,9 +419,9 @@ void loop() {
   if (up) {
     client.loop();                        // one message at a time; all the broker kept come at once
     for (uint8_t i = 0; i < 8 && wifiClient.available() && !wantReconnect && client.connected(); i++) client.loop();
-    if (wantTopics && !wantReconnect && millis() - connectedAt >= NAME_WAIT_MS) subscribeTopics();
+    if (wantTopics && !wantReconnect && millis() - connectedAt >= NAME_WAIT_MS) startTopics();
     if (wantAnnounce && !catchingUp()) sendAnnouncement();   // once what the broker kept is in
-    if (nWaiting) {
+    if (nWaiting && !wantTopics) {
       Waiting w[sizeof waiting / sizeof waiting[0]];
       const uint8_t n = nWaiting;
       memcpy(w, waiting, sizeof(Waiting) * n);
